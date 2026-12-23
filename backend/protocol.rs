@@ -4,9 +4,23 @@ pub const REPORT_ID: u8 = 0x04;
 pub const CMD_BEGIN: u8 = 0x01;
 pub const CMD_COMMIT: u8 = 0x02;
 pub const CMD_GET_EFFECT: u8 = 0x05;
+pub const CMD_GET_PER_KEY: u8 = 0x0a;
+pub const CMD_GET_LED_MAP: u8 = 0x1b;
 pub const CMD_SET_EFFECT: u8 = 0x06;
+pub const CMD_SET_PER_KEY: u8 = 0x0b;
+
 pub const EFFECT_LEN: u8 = 0x1a;
 pub const TRANSACTION_LEN: u8 = 0x00;
+pub const LED_MAP_CHUNKS: [(u8, u16); 3] = [(0x38, 0x00), (0x38, 0x38), (0x10, 0x70)];
+pub const PER_KEY_CHUNKS: [(u8, u16); 7] = [
+    (0x38, 0x000),
+    (0x38, 0x038),
+    (0x38, 0x070),
+    (0x38, 0x0a8),
+    (0x38, 0x0e0),
+    (0x38, 0x118),
+    (0x30, 0x150),
+];
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,7 +220,61 @@ impl EffectConfig {
         })
     }
 
-    fn get_checksum(payload: &[u8; 64]) -> u16 {
+    pub fn build_led_map_chunks() -> [[u8; 64]; 3] {
+        let mut packets = [[0u8; 64]; 3];
+        for (i, (len, chunk_offset)) in LED_MAP_CHUNKS.iter().enumerate() {
+            let payload = &mut packets[i];
+            payload[0] = REPORT_ID;
+            payload[3] = CMD_GET_LED_MAP;
+            payload[4] = *len;
+            payload[5..7].copy_from_slice(&chunk_offset.to_le_bytes());
+            let checksum = Self::get_checksum(payload).to_le_bytes();
+            payload[1..3].copy_from_slice(&checksum);
+        }
+        packets
+    }
+
+    pub fn build_get_custom_colors(slot: u8) -> Result<[[u8; 64]; 7], String> {
+        if slot >= 10 {
+            return Err(format!("Invalid Slot {slot}"));
+        }
+        let base_address = (slot as u16) * 512; // starting memory address for the memory profile (slot here)
+        let mut packets = [[0u8; 64]; 7];
+        for (i, (len, chunk_offset)) in PER_KEY_CHUNKS.iter().enumerate() {
+            let addr = base_address + chunk_offset; // all slots are placed in memory at some offsets
+            let payload = &mut packets[i];
+            payload[0] = REPORT_ID;
+            payload[3] = CMD_GET_PER_KEY;
+            payload[4] = *len;
+            payload[5..7].copy_from_slice(&addr.to_le_bytes());
+            let checksum = Self::get_checksum(payload).to_le_bytes();
+            payload[1..3].copy_from_slice(&checksum);
+        }
+        Ok(packets)
+    }
+
+    pub fn build_set_custom_colors(slot: u8, rgb: &[u8; 384]) -> Result<[[u8; 64]; 7], String> {
+        if slot >= 10 {
+            return Err(format!("Invalid Slot {slot}"));
+        }
+        let base_address = (slot as u16) * 512; // starting memory address for the memory profile (slot here)
+        let mut packets = [[0u8; 64]; 7];
+        for (i, (len, chunk_offset)) in PER_KEY_CHUNKS.iter().enumerate() {
+            let addr = base_address + chunk_offset;
+            let (start, count) = (*chunk_offset as usize, *len as usize);
+            let payload = &mut packets[i];
+            payload[0] = REPORT_ID;
+            payload[3] = CMD_SET_PER_KEY;
+            payload[4] = *len;
+            payload[5..7].copy_from_slice(&addr.to_le_bytes());
+            payload[8..8 + count].copy_from_slice(&rgb[start..start + count]);
+            let checksum = Self::get_checksum(payload).to_le_bytes();
+            payload[1..3].copy_from_slice(&checksum);
+        }
+        Ok(packets)
+    }
+
+    pub fn get_checksum(payload: &[u8; 64]) -> u16 {
         let mut checksum: u16 = 0;
         for i in 3..64 {
             checksum += u16::from(payload[i]);

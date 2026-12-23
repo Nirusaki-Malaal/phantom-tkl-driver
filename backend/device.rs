@@ -1,6 +1,8 @@
 extern crate hidapi;
 
-use crate::protocol::{CMD_GET_EFFECT, EFFECT_LEN, EffectConfig};
+use crate::protocol::{
+    CMD_GET_EFFECT, EFFECT_LEN, EffectConfig, LED_MAP_CHUNKS, PER_KEY_CHUNKS,
+};
 use hidapi::{HidApi, HidDevice};
 
 pub const VID: u16 = 0x320F;
@@ -33,8 +35,8 @@ impl Keyboard {
     }
     pub fn send_and_drain(&self, pkt: &[u8; 64]) -> Result<(), String> {
         self.dev.write(pkt).map_err(|e| e.to_string())?;
-        let mut buf = [0u8; 64];
-        while let Ok(n) = self.dev.read_timeout(&mut buf, 100) {
+        let mut buffer = [0u8; 64];
+        while let Ok(n) = self.dev.read_timeout(&mut buffer, 100) {
             if n == 0 {
                 break;
             }
@@ -59,15 +61,71 @@ impl Keyboard {
             .write(&EffectConfig::build_get_effect())
             .map_err(|e| e.to_string())?;
 
-        let mut buf = [0u8; 64];
-        while let Ok(n) = self.dev.read_timeout(&mut buf, 100) {
+        let mut buffer = [0u8; 64];
+        while let Ok(n) = self.dev.read_timeout(&mut buffer, 100) {
             if n == 0 {
                 break;
             }
-            if buf[3..5] == [CMD_GET_EFFECT, EFFECT_LEN] {
-                return EffectConfig::parse_get_effect(&buf);
+            if buffer[3..5] == [CMD_GET_EFFECT, EFFECT_LEN] {
+                return EffectConfig::parse_get_effect(&buffer);
             }
         }
         Err("No GET_EFFECT response".to_string())
+    }
+
+    pub fn read_led_map(&self) -> Result<[u8; 128], String> {
+        let mut output = [0u8; 128];
+        let packets = EffectConfig::build_led_map_chunks();
+        for (i, payload) in packets.iter().enumerate() {
+            self.dev.write(payload).map_err(|e| e.to_string())?;
+
+            let (len, chunk_offset) = LED_MAP_CHUNKS[i];
+            let mut buffer = [0u8; 64];
+            while let Ok(n) = self.dev.read_timeout(&mut buffer, 100) {
+                if n == 0 {
+                    return Err("No GET_LED_MAP response".to_string());
+                }
+                // buffer[7] == 0x00 confirms device status OK (no error)
+                if buffer[3..7] == payload[3..7] && buffer[7] == 0x00 {
+                    let (start, count) = (chunk_offset as usize, len as usize);
+                    output[start..(start + count)].copy_from_slice(&buffer[8..(8 + count)]);
+                    break;
+                }
+            }
+        }
+        Ok(output)
+    }
+
+    pub fn get_custom_colors(&self, slot: u8) -> Result<[u8; 384], String> {
+        let mut output = [0u8; 384];
+        let packets = EffectConfig::build_get_custom_colors(slot)?;
+        for (i, payload) in packets.iter().enumerate() {
+            self.dev.write(payload).map_err(|e| e.to_string())?;
+
+            let (len, chunk_offset) = PER_KEY_CHUNKS[i];
+            let mut buffer = [0u8; 64];
+            while let Ok(n) = self.dev.read_timeout(&mut buffer, 100) {
+                if n == 0 {
+                    return Err("No GET_PER_KEY response".to_string());
+                }
+                // buffer[7] == 0x00 confirms device status OK (no error)
+                if buffer[3..7] == payload[3..7] && buffer[7] == 0x00 {
+                    let (start, count) = (chunk_offset as usize, len as usize);
+                    output[start..start + count].copy_from_slice(&buffer[8..8 + count]);
+                    break;
+                }
+            }
+        }
+        Ok(output)
+    }
+
+    pub fn set_custom_colors(&self, slot: u8, rgb: &[u8; 384]) -> Result<(), String> {
+        let packets = EffectConfig::build_set_custom_colors(slot, rgb)?;
+        self.send_and_drain(&EffectConfig::begin_transaction())?;
+        for payload in &packets {
+            self.send_and_drain(payload)?;
+        }
+        self.send_and_drain(&EffectConfig::end_transaction())?;
+        Ok(())
     }
 }
