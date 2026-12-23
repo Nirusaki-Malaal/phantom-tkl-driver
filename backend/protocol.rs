@@ -1,5 +1,12 @@
 use serde::{Deserialize, Serialize};
 
+pub const REPORT_ID: u8 = 0x04;
+pub const CMD_BEGIN: u8 = 0x01;
+pub const CMD_COMMIT: u8 = 0x02;
+pub const CMD_GET_EFFECT: u8 = 0x05;
+pub const CMD_SET_EFFECT: u8 = 0x06;
+pub const EFFECT_LEN: u8 = 0x1a;
+
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Effect {
@@ -24,6 +31,35 @@ pub enum Effect {
     Custom = 20,
 }
 
+impl TryFrom<u8> for Effect {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            1 => Ok(Effect::Corrugated),
+            2 => Ok(Effect::Cloud),
+            3 => Ok(Effect::Serpentine),
+            4 => Ok(Effect::Spectrum),
+            5 => Ok(Effect::Breathing),
+            6 => Ok(Effect::Static),
+            7 => Ok(Effect::Reactive),
+            8 => Ok(Effect::Ripples),
+            9 => Ok(Effect::Traverse),
+            10 => Ok(Effect::Stars),
+            11 => Ok(Effect::Flowers),
+            12 => Ok(Effect::Roll),
+            13 => Ok(Effect::Wave),
+            14 => Ok(Effect::Cartoon),
+            15 => Ok(Effect::Rain),
+            16 => Ok(Effect::Scan),
+            17 => Ok(Effect::Surmount),
+            18 => Ok(Effect::Speed),
+            20 => Ok(Effect::Custom),
+            _ => Err(format!("Invalid Effect value: {value}")),
+        }
+    }
+}
+
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum PollingRate {
@@ -32,6 +68,20 @@ pub enum PollingRate {
     Hz500 = 1,
     Hz250 = 2,
     Hz125 = 3,
+}
+
+impl TryFrom<u8> for PollingRate {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(PollingRate::Hz1000),
+            1 => Ok(PollingRate::Hz500),
+            2 => Ok(PollingRate::Hz250),
+            3 => Ok(PollingRate::Hz125),
+            _ => Err(format!("Invalid Polling Rate: {value}")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,11 +125,29 @@ impl Default for EffectConfig {
 }
 
 impl EffectConfig {
+    pub fn build_begin_transaction() -> [u8; 64] {
+        let mut payload = [0u8; 64];
+        payload[0] = REPORT_ID;
+        payload[3] = CMD_BEGIN;
+        payload[4] = 0x00;
+        Self::finalize_packet(&mut payload);
+        payload
+    }
+
+    pub fn build_end_transaction() -> [u8; 64] {
+        let mut payload = [0u8; 64];
+        payload[0] = REPORT_ID;
+        payload[3] = CMD_COMMIT;
+        payload[4] = 0x00;
+        Self::finalize_packet(&mut payload);
+        payload
+    }
+
     pub fn build_set_effect(&self) -> [u8; 64] {
-        let mut payload: [u8; 64] = [0; 64];
-        payload[0] = 0x04; // HID Report ID
-        payload[3] = 0x06; // CMD
-        payload[4] = 0x1a; // length 26-bytes
+        let mut payload = [0u8; 64];
+        payload[0] = REPORT_ID;
+        payload[3] = CMD_SET_EFFECT;
+        payload[4] = EFFECT_LEN;
         payload[9] = self.effect as u8;
         payload[10] = self.bright;
         payload[11] = self.speed;
@@ -95,22 +163,25 @@ impl EffectConfig {
         payload[30] = self.polling_rate as u8;
         payload[33] = self.custom_slot;
 
-        let checksum: [u8; 2] = Self::get_checksum(&payload).to_le_bytes();
-        payload[1..3].copy_from_slice(&checksum); // appending checksum
+        Self::finalize_packet(&mut payload);
         payload
     }
 
     pub fn build_get_effect() -> [u8; 64] {
-        let mut payload: [u8; 64] = [0; 64];
-        payload[0] = 0x04; // Report ID
-        payload[1..3].copy_from_slice(&[0x1f, 0x00]); // Checksum (its fixed so i did a precomputation here)
-        payload[3] = 0x05; // Command
-        payload[4] = 0x1a; // Length
+        let mut payload = [0u8; 64];
+        payload[0] = REPORT_ID;
+        payload[1..3].copy_from_slice(&[0x1f, 0x00]); // Precomputed checksum (0x05 + 0x1a)
+        payload[3] = CMD_GET_EFFECT;
+        payload[4] = EFFECT_LEN;
         payload
     }
 
     pub fn parse_get_effect(resp: &[u8; 64]) -> Result<Self, String> {
-        if resp[0] != 0x04 || resp[3] != 0x05 || resp[4] != 0x1a || resp[7] != 0x00 {
+        if resp[0] != REPORT_ID
+            || resp[3] != CMD_GET_EFFECT
+            || resp[4] != EFFECT_LEN
+            || resp[7] != 0x00
+        {
             return Err("Invalid GET_EFFECT Response Header".into());
         }
         Ok(Self {
@@ -131,11 +202,12 @@ impl EffectConfig {
         })
     }
 
+    fn finalize_packet(payload: &mut [u8; 64]) {
+        let checksum = Self::get_checksum(payload).to_le_bytes();
+        payload[1..3].copy_from_slice(&checksum);
+    }
+
     fn get_checksum(payload: &[u8; 64]) -> u16 {
-        let mut checksum: u16 = 0;
-        for i in 3..64 {
-            checksum += u16::from(payload[i]);
-        }
-        checksum
+        payload[3..64].iter().map(|&b| u16::from(b)).sum()
     }
 }
