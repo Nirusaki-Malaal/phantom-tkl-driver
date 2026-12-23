@@ -4,6 +4,7 @@ pub const REPORT_ID: u8 = 0x04;
 pub const CMD_BEGIN: u8 = 0x01;
 pub const CMD_COMMIT: u8 = 0x02;
 pub const CMD_GET_EFFECT: u8 = 0x05;
+pub const CMD_GET_KEYMAP: u8 = 0x07;
 pub const CMD_GET_PER_KEY: u8 = 0x0a;
 pub const CMD_GET_LED_MAP: u8 = 0x1b;
 pub const CMD_SET_EFFECT: u8 = 0x06;
@@ -226,6 +227,20 @@ impl EffectConfig {
             let payload = &mut packets[i];
             payload[0] = REPORT_ID;
             payload[3] = CMD_GET_LED_MAP;
+            payload[4] = *len;
+            payload[5..7].copy_from_slice(&chunk_offset.to_le_bytes());
+            let checksum = Self::get_checksum(payload).to_le_bytes();
+            payload[1..3].copy_from_slice(&checksum);
+        }
+        packets
+    }
+
+    pub fn build_keymap_chunks() -> [[u8; 64]; 7] {
+        let mut packets = [[0u8; 64]; 7];
+        for (i, (len, chunk_offset)) in PER_KEY_CHUNKS.iter().enumerate() {
+            let payload = &mut packets[i];
+            payload[0] = REPORT_ID;
+            payload[3] = CMD_GET_KEYMAP;
             payload[4] = *len;
             payload[5..7].copy_from_slice(&chunk_offset.to_le_bytes());
             let checksum = Self::get_checksum(payload).to_le_bytes();

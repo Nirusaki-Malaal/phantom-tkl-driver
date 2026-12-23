@@ -96,9 +96,35 @@ impl Keyboard {
         Ok(output)
     }
 
+    pub fn read_keymap(&self) -> Result<[u8; 384], String> {
+        let mut output = [0u8; 384];
+        let packets = EffectConfig::build_keymap_chunks();
+        self.send_and_drain(&EffectConfig::begin_transaction())?;
+        for (i, payload) in packets.iter().enumerate() {
+            self.dev.write(payload).map_err(|e| e.to_string())?;
+
+            let (len, chunk_offset) = PER_KEY_CHUNKS[i];
+            let mut buffer = [0u8; 64];
+            while let Ok(n) = self.dev.read_timeout(&mut buffer, 100) {
+                if n == 0 {
+                    return Err("No GET_KEYMAP response".to_string());
+                }
+                // buffer[7] == 0x00 confirms device status OK (no error)
+                if buffer[3..7] == payload[3..7] && buffer[7] == 0x00 {
+                    let (start, count) = (chunk_offset as usize, len as usize);
+                    output[start..start + count].copy_from_slice(&buffer[8..8 + count]);
+                    break;
+                }
+            }
+        }
+        self.send_and_drain(&EffectConfig::end_transaction())?;
+        Ok(output)
+    }
+
     pub fn get_custom_colors(&self, slot: u8) -> Result<[u8; 384], String> {
         let mut output = [0u8; 384];
         let packets = EffectConfig::build_get_custom_colors(slot)?;
+        self.send_and_drain(&EffectConfig::begin_transaction())?;
         for (i, payload) in packets.iter().enumerate() {
             self.dev.write(payload).map_err(|e| e.to_string())?;
 
@@ -116,6 +142,7 @@ impl Keyboard {
                 }
             }
         }
+        self.send_and_drain(&EffectConfig::end_transaction())?;
         Ok(output)
     }
 
