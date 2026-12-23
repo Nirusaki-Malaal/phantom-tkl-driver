@@ -1,0 +1,141 @@
+use serde::{Deserialize, Serialize};
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Effect {
+    Corrugated = 1,
+    Cloud = 2,
+    Serpentine = 3,
+    Spectrum = 4,
+    Breathing = 5,
+    Static = 6,
+    Reactive = 7,
+    Ripples = 8,
+    Traverse = 9,
+    Stars = 10,
+    Flowers = 11,
+    Roll = 12,
+    Wave = 13,
+    Cartoon = 14,
+    Rain = 15,
+    Scan = 16,
+    Surmount = 17,
+    Speed = 18,
+    Custom = 20,
+}
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PollingRate {
+    #[default]
+    Hz1000 = 0,
+    Hz500 = 1,
+    Hz250 = 2,
+    Hz125 = 3,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EffectConfig {
+    pub effect: Effect,
+    pub bright: u8,
+    pub speed: u8,
+    pub direction: bool,
+    pub rainbow: bool,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub group: u8,
+    pub anti_ghosting: bool,
+    pub super_lock: bool,
+    pub wasd_swap: bool, // Swap the WASD keys with Arrow Keys
+    pub polling_rate: PollingRate,
+    pub custom_slot: u8, // For Custom RGB Mapping
+}
+
+impl Default for EffectConfig {
+    // sets the default parameters to the struct
+    fn default() -> Self {
+        Self {
+            effect: Effect::Static,
+            bright: 4,
+            speed: 2,
+            direction: false,
+            rainbow: false,
+            r: 255,
+            g: 255,
+            b: 255,
+            group: 0,
+            anti_ghosting: true,
+            super_lock: false,
+            wasd_swap: false,
+            polling_rate: PollingRate::default(),
+            custom_slot: 0,
+        }
+    }
+}
+
+impl EffectConfig {
+    pub fn build_set_effect(&self) -> [u8; 64] {
+        let mut payload: [u8; 64] = [0; 64];
+        payload[0] = 0x04; // HID Report ID
+        payload[3] = 0x06; // CMD
+        payload[4] = 0x1a; // length 26-bytes
+        payload[9] = self.effect as u8;
+        payload[10] = self.bright;
+        payload[11] = self.speed;
+        payload[12] = self.direction as u8;
+        payload[13] = self.rainbow as u8;
+        payload[14] = self.r;
+        payload[15] = self.g;
+        payload[16] = self.b;
+        payload[26] = self.group;
+        payload[27] = self.wasd_swap as u8;
+        payload[28] = self.anti_ghosting as u8;
+        payload[29] = self.super_lock as u8;
+        payload[30] = self.polling_rate as u8;
+        payload[33] = self.custom_slot;
+
+        let checksum: [u8; 2] = Self::get_checksum(&payload).to_le_bytes();
+        payload[1..3].copy_from_slice(&checksum); // appending checksum
+        payload
+    }
+
+    pub fn build_get_effect() -> [u8; 64] {
+        let mut payload: [u8; 64] = [0; 64];
+        payload[0] = 0x04; // Report ID
+        payload[1..3].copy_from_slice(&[0x1f, 0x00]); // Checksum (its fixed so i did a precomputation here)
+        payload[3] = 0x05; // Command
+        payload[4] = 0x1a; // Length
+        payload
+    }
+
+    pub fn parse_get_effect(resp: &[u8; 64]) -> Result<Self, String> {
+        if resp[0] != 0x04 || resp[3] != 0x05 || resp[4] != 0x1a || resp[7] != 0x00 {
+            return Err("Invalid GET_EFFECT Response Header".into());
+        }
+        Ok(Self {
+            effect: Effect::try_from(resp[9])?,
+            bright: resp[10],
+            speed: resp[11],
+            direction: resp[12] != 0,
+            rainbow: resp[13] != 0,
+            r: resp[14],
+            g: resp[15],
+            b: resp[16],
+            group: resp[26],
+            wasd_swap: resp[27] != 0,
+            anti_ghosting: resp[28] != 0,
+            super_lock: resp[29] != 0,
+            polling_rate: PollingRate::try_from(resp[30])?,
+            custom_slot: resp[33],
+        })
+    }
+
+    fn get_checksum(payload: &[u8; 64]) -> u16 {
+        let mut checksum: u16 = 0;
+        for i in 3..64 {
+            checksum += u16::from(payload[i]);
+        }
+        checksum
+    }
+}
