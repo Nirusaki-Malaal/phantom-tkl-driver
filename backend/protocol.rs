@@ -6,6 +6,7 @@ pub const CMD_COMMIT: u8 = 0x02;
 pub const CMD_GET_EFFECT: u8 = 0x05;
 pub const CMD_SET_EFFECT: u8 = 0x06;
 pub const EFFECT_LEN: u8 = 0x1a;
+pub const TRANSACTION_LEN: u8 = 0x00;
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +126,26 @@ impl Default for EffectConfig {
 }
 
 impl EffectConfig {
+    pub fn begin_transaction() -> [u8; 64] {
+        let mut payload: [u8; 64] = [0; 64];
+        payload[0] = REPORT_ID; // HID Report ID
+        payload[3] = CMD_BEGIN; // CMD
+        payload[4] = TRANSACTION_LEN;
+        let checksum: [u8; 2] = Self::get_checksum(&payload).to_le_bytes();
+        payload[1..3].copy_from_slice(&checksum); // appending checksum
+        payload
+    }
+
+    pub fn end_transaction() -> [u8; 64] {
+        let mut payload: [u8; 64] = [0; 64];
+        payload[0] = REPORT_ID; // HID Report ID
+        payload[3] = CMD_COMMIT; // CMD
+        payload[4] = TRANSACTION_LEN;
+        let checksum: [u8; 2] = Self::get_checksum(&payload).to_le_bytes();
+        payload[1..3].copy_from_slice(&checksum); // appending checksum
+        payload
+    }
+
     pub fn build_set_effect(&self) -> [u8; 64] {
         let mut payload: [u8; 64] = [0; 64];
         payload[0] = REPORT_ID; // HID Report ID
