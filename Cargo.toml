@@ -13,3 +13,6 @@ path = "backend/lib.rs"
 [[bin]]
 name = "backend"
 path = "backend/main.rs"
+
+[workspace]
+members = [".", "frontend"]
