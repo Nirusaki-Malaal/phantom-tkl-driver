@@ -125,29 +125,11 @@ impl Default for EffectConfig {
 }
 
 impl EffectConfig {
-    pub fn build_begin_transaction() -> [u8; 64] {
-        let mut payload = [0u8; 64];
-        payload[0] = REPORT_ID;
-        payload[3] = CMD_BEGIN;
-        payload[4] = 0x00;
-        Self::finalize_packet(&mut payload);
-        payload
-    }
-
-    pub fn build_end_transaction() -> [u8; 64] {
-        let mut payload = [0u8; 64];
-        payload[0] = REPORT_ID;
-        payload[3] = CMD_COMMIT;
-        payload[4] = 0x00;
-        Self::finalize_packet(&mut payload);
-        payload
-    }
-
     pub fn build_set_effect(&self) -> [u8; 64] {
-        let mut payload = [0u8; 64];
-        payload[0] = REPORT_ID;
-        payload[3] = CMD_SET_EFFECT;
-        payload[4] = EFFECT_LEN;
+        let mut payload: [u8; 64] = [0; 64];
+        payload[0] = REPORT_ID; // HID Report ID
+        payload[3] = CMD_SET_EFFECT; // CMD
+        payload[4] = EFFECT_LEN; // length 26-bytes
         payload[9] = self.effect as u8;
         payload[10] = self.bright;
         payload[11] = self.speed;
@@ -163,16 +145,17 @@ impl EffectConfig {
         payload[30] = self.polling_rate as u8;
         payload[33] = self.custom_slot;
 
-        Self::finalize_packet(&mut payload);
+        let checksum: [u8; 2] = Self::get_checksum(&payload).to_le_bytes();
+        payload[1..3].copy_from_slice(&checksum); // appending checksum
         payload
     }
 
     pub fn build_get_effect() -> [u8; 64] {
-        let mut payload = [0u8; 64];
-        payload[0] = REPORT_ID;
-        payload[1..3].copy_from_slice(&[0x1f, 0x00]); // Precomputed checksum (0x05 + 0x1a)
-        payload[3] = CMD_GET_EFFECT;
-        payload[4] = EFFECT_LEN;
+        let mut payload: [u8; 64] = [0; 64];
+        payload[0] = REPORT_ID; // Report ID
+        payload[1..3].copy_from_slice(&[0x1f, 0x00]); // Checksum (its fixed so i did a precomputation here)
+        payload[3] = CMD_GET_EFFECT; // Command
+        payload[4] = EFFECT_LEN; // Length
         payload
     }
 
@@ -202,12 +185,11 @@ impl EffectConfig {
         })
     }
 
-    fn finalize_packet(payload: &mut [u8; 64]) {
-        let checksum = Self::get_checksum(payload).to_le_bytes();
-        payload[1..3].copy_from_slice(&checksum);
-    }
-
     fn get_checksum(payload: &[u8; 64]) -> u16 {
-        payload[3..64].iter().map(|&b| u16::from(b)).sum()
+        let mut checksum: u16 = 0;
+        for i in 3..64 {
+            checksum += u16::from(payload[i]);
+        }
+        checksum
     }
 }
