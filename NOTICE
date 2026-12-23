@@ -1,8 +1,0 @@
-Phantom Studio is an independent desktop implementation and is not affiliated
-with the original keyboard software vendor.
-
-The Rust application and new application artwork are provided under
-GPL-3.0-or-later; see LICENSE. Dependencies retain their respective licenses.
-The original Windows executables and DLLs are not included or required.
-Device geometry and protocol facts were recovered from the supplied package
-and the connected keyboard. Vendor code is not relicensed by this project.
