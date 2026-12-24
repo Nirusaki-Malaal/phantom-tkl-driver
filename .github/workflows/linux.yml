@@ -36,9 +36,12 @@ jobs:
           strip --strip-unneeded target/release/phantom-tkl-gui
 
       - name: Install nfpm
-        uses: taiki-e/install-action@v2
-        with:
-          tool: nfpm
+        run: |
+          url=$(curl -fsSL https://api.github.com/repos/goreleaser/nfpm/releases/latest \
+            | grep -oE '"browser_download_url": *"[^"]*Linux_x86_64\.tar\.gz"' \
+            | cut -d'"' -f4 | head -n1)
+          curl -fsSL "$url" | sudo tar -xz -C /usr/local/bin nfpm
+          nfpm --version
 
       - name: Build .deb, .rpm, and .pkg.tar.zst
         env:
