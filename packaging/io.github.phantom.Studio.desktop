@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Phantom Studio
+Comment=Lighting, keys and macros for the Phantom TKL keyboard
+Exec=phantom-tkl-gui
+Icon=io.github.phantom.Studio
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=keyboard;RGB;Phantom;TKL;macro;
+StartupNotify=true
+StartupWMClass=io.github.phantom.Studio

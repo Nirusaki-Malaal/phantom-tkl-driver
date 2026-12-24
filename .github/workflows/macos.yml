@@ -1,0 +1,50 @@
+name: macOS Binary
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS (arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install GTK4 dependencies
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install gtk4 librsvg pkg-config
+
+      - name: Read version
+        id: meta
+        run: |
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' frontend/Cargo.toml | head -n1)
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and archive release binary
+        run: |
+          cargo build --release --locked -p phantom-tkl-gui
+          strip -x target/release/phantom-tkl-gui
+          mkdir -p dist
+          tar -czf "dist/phantom-tkl-${{ steps.meta.outputs.version }}-macos-arm64.tar.gz" \
+            -C target/release phantom-tkl-gui
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phantom-tkl-macos-arm64
+          path: dist/*
+
+      - name: Publish release assets
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*

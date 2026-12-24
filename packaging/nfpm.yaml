@@ -1,0 +1,54 @@
+name: phantom-tkl
+arch: amd64
+platform: linux
+version: ${VERSION}
+release: 1
+section: utils
+priority: optional
+maintainer: Mradul Kumar <mradulkumar07ocb@gmail.com>
+description: Lighting, keymap, macro, and settings GUI for the Cosmic Byte Phantom TKL (320F:505B)
+vendor: PhantomTKL
+homepage: https://github.com/Nirusaki-Malaal/phantom-tkl-driver
+license: MIT
+
+scripts:
+  postinstall: packaging/postinstall.sh
+
+contents:
+  - src: target/release/phantom-tkl-gui
+    dst: /usr/bin/phantom-tkl-gui
+    file_info:
+      mode: 0755
+
+  - src: packaging/io.github.phantom.Studio.desktop
+    dst: /usr/share/applications/io.github.phantom.Studio.desktop
+    file_info:
+      mode: 0644
+
+  - src: packaging/io.github.phantom.Studio.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/io.github.phantom.Studio.svg
+    file_info:
+      mode: 0644
+
+  - src: packaging/99-phantom-tkl.rules
+    dst: /etc/udev/rules.d/99-phantom-tkl.rules
+    type: config|noreplace
+    file_info:
+      mode: 0644
+
+overrides:
+  deb:
+    depends:
+      - libgtk-4-1
+      - libudev1
+      - librsvg2-2
+  rpm:
+    depends:
+      - gtk4
+      - systemd-libs
+      - librsvg2
+  archlinux:
+    depends:
+      - gtk4
+      - systemd-libs
+      - librsvg
