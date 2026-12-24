@@ -17,7 +17,7 @@ pub(super) fn lighting_page(
     let flush = {
         let (s, tx, st, pending) = (s.clone(), tx.clone(), status.clone(), pending_flush.clone());
         Rc::new(move || {
-            if s.borrow().snapshot.is_none() {
+            if s.borrow().snapshot.is_none() || s.borrow().syncing {
                 return;
             }
             if let Some(id) = pending.borrow_mut().take() {
@@ -113,6 +113,9 @@ pub(super) fn lighting_page(
     {
         let (s, k, fl) = (s.clone(), keyboard.clone(), flush.clone());
         dir.connect_selected_notify(move |d| {
+            if s.borrow().syncing {
+                return;
+            }
             if d.selected() < 2 {
                 edit(&s, |p| p.lighting.direction = d.selected() as u8);
                 k.queue_draw();
@@ -543,8 +546,11 @@ pub(super) fn lighting_page(
                     _ => &["Right to left", "Left to right"],
                 };
                 let direction = current(&s_upd).lighting.direction.min(1) as u32;
+                let prev = s_upd.borrow().syncing;
+                s_upd.borrow_mut().syncing = true;
                 dir.set_model(Some(&gtk::StringList::new(directions)));
                 dir.set_selected(direction);
+                s_upd.borrow_mut().syncing = prev;
             }
 
             color_inputs.set_sensitive(caps.color);

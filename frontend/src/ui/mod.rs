@@ -27,6 +27,7 @@ struct State {
     selected: Option<usize>,
     snapshot: Option<Snapshot>,
     busy: bool,
+    syncing: bool,
     revision: u64,
 }
 type Shared = Rc<RefCell<State>>;
@@ -116,7 +117,10 @@ fn on_profile_change(s: &Shared, widget: &impl IsA<gtk::Widget>, f: impl Fn(&Pro
         if next != revision {
             revision = next;
             let profile = current(&s);
+            let prev = s.borrow().syncing;
+            s.borrow_mut().syncing = true;
             f(&profile);
+            s.borrow_mut().syncing = prev;
         }
         glib::ControlFlow::Continue
     });
@@ -190,6 +194,7 @@ fn build(app: &gtk::Application) {
         selected: None,
         snapshot: None,
         busy: false,
+        syncing: false,
         revision: 0,
     }));
     let (job_tx, job_rx) = mpsc::channel::<Job>();
@@ -587,6 +592,7 @@ mod tests {
                     .unwrap(),
             ),
             busy: false,
+            syncing: false,
             revision: 0,
         }));
         let (tx, rx) = mpsc::channel();
