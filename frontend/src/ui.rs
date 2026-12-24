@@ -40,23 +40,42 @@ fn column(spacing: i32) -> gtk::Box {
 fn row(spacing: i32) -> gtk::Box {
     gtk::Box::new(Orientation::Horizontal, spacing)
 }
-fn card(title: &str, sub: &str) -> gtk::Box {
-    let b = column(15);
-    b.add_css_class("card");
-    b.append(&label(title, "section-title"));
-    if !sub.is_empty() {
-        let l = label(sub, "muted");
-        l.set_wrap(true);
-        b.append(&l);
-    }
-    b
-}
 fn button(text: &str, primary: bool) -> gtk::Button {
     let b = gtk::Button::with_label(text);
     if primary {
         b.add_css_class("primary");
     }
     b
+}
+fn set_svg_button(b: &gtk::Button, bytes: &'static [u8], text: &str) {
+    let content = row(8);
+    content.set_halign(gtk::Align::Center);
+    content.append(&svg_icon(bytes, text));
+    if !text.is_empty() {
+        content.append(&label(text, ""));
+    }
+    b.set_child(Some(&content));
+    b.set_tooltip_text(Some(text));
+}
+fn svg_button(bytes: &'static [u8], text: &str, primary: bool) -> gtk::Button {
+    let b = gtk::Button::new();
+    set_svg_button(&b, bytes, text);
+    if primary {
+        b.add_css_class("primary");
+    }
+    b
+}
+fn icon_card(bytes: &'static [u8], title: &str) -> gtk::Box {
+    let c = column(12);
+    c.add_css_class("card");
+    c.add_css_class("card-compact");
+    c.set_halign(gtk::Align::Start);
+    let hdr = row(8);
+    hdr.set_valign(gtk::Align::Center);
+    hdr.append(&svg_icon(bytes, title));
+    hdr.append(&label(title, "section-title"));
+    c.append(&hdr);
+    c
 }
 
 fn current(s: &Shared) -> Profile {
@@ -82,6 +101,21 @@ fn on_profile_change(s: &Shared, widget: &impl IsA<gtk::Widget>, f: impl Fn(&Pro
             revision = next;
             let profile = current(&s);
             f(&profile);
+        }
+        glib::ControlFlow::Continue
+    });
+}
+fn when_connected(s: &Shared, widget: &impl IsA<gtk::Widget>) {
+    let s = s.clone();
+    let weak = widget.downgrade();
+    widget.set_sensitive(s.borrow().snapshot.is_some());
+    glib::timeout_add_local(Duration::from_millis(200), move || {
+        let Some(w) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        let connected = s.borrow().snapshot.is_some();
+        if w.is_sensitive() != connected {
+            w.set_sensitive(connected);
         }
         glib::ControlFlow::Continue
     });
@@ -146,7 +180,7 @@ fn build(app: &gtk::Application) {
     let (done_tx, done_rx) = mpsc::channel();
     std::thread::spawn(move || {
         while let Ok(job) = job_rx.recv() {
-            let read_into_profile = matches!(job, Job::ReadLighting);
+            let read_into_profile = matches!(job, Job::Probe | Job::ReadLighting);
             let message = match &job {
                 Job::Probe => "Keyboard connected. Device information refreshed.",
                 Job::ReadLighting => "Current lighting and colors read from the keyboard.",
@@ -200,13 +234,6 @@ fn build(app: &gtk::Application) {
     let header = gtk::HeaderBar::new();
     header.set_show_title_buttons(true);
 
-    let toggle_sidebar = gtk::ToggleButton::new();
-    toggle_sidebar.add_css_class("flat");
-    toggle_sidebar.set_icon_name("sidebar-show-symbolic");
-    toggle_sidebar.set_tooltip_text(Some("Toggle sidebar (Ctrl+B)"));
-    toggle_sidebar.set_active(true);
-    header.pack_start(&toggle_sidebar);
-
     let title = label("PHANTOM STUDIO", "eyebrow");
     title.set_valign(gtk::Align::Center);
     header.set_title_widget(Some(&title));
@@ -223,28 +250,29 @@ fn build(app: &gtk::Application) {
     sidebar.set_width_request(184);
 
     let brand_row = row(6);
+    brand_row.set_valign(gtk::Align::Center);
     let brand_box = column(2);
     brand_box.append(&label("PHANTOM", "brand"));
-    brand_box.append(&label("KEYBOARD STUDIO", "eyebrow"));
+    brand_box.append(&label("TKL STUDIO", "eyebrow"));
     brand_box.set_hexpand(true);
     brand_row.append(&brand_box);
 
-    let collapse_btn = gtk::Button::builder()
-        .icon_name("pan-start-symbolic")
-        .tooltip_text("Collapse sidebar")
-        .build();
-    collapse_btn.add_css_class("flat");
-    {
-        let toggle = toggle_sidebar.clone();
-        collapse_btn.connect_clicked(move |_| {
-            toggle.set_active(false);
-        });
-    }
-    brand_row.append(&collapse_btn);
+    // Toggle button inside the app (minimized by default; slim centered icon rail when collapsed)
+    let toggle_sidebar = gtk::ToggleButton::new();
+    toggle_sidebar.add_css_class("sidebar-toggle");
+    toggle_sidebar.set_halign(gtk::Align::Center);
+    toggle_sidebar.set_valign(gtk::Align::Center);
+    toggle_sidebar.set_child(Some(&svg_icon(
+        include_bytes!("../assets/icons/sidebar.svg"),
+        "Toggle sidebar (Ctrl+B)",
+    )));
+    toggle_sidebar.set_tooltip_text(Some("Toggle sidebar (Ctrl+B)"));
+    toggle_sidebar.set_active(false);
+    brand_row.append(&toggle_sidebar);
     sidebar.append(&brand_row);
 
     let gap = column(0);
-    gap.set_height_request(20);
+    gap.set_height_request(12);
     sidebar.append(&gap);
 
     let stack = gtk::Stack::new();
@@ -253,25 +281,47 @@ fn build(app: &gtk::Application) {
     stack.set_hexpand(true);
     stack.set_vexpand(true);
 
-    let badge = label("DISCONNECTED", "pill");
-    badge.set_halign(gtk::Align::Start);
-    let dev_name = label("No keyboard", "section-title");
-    let dev_keys = label("0 keys", "muted");
-    let keyboard = keyboard_view(&state, false);
+    // Simplified SVG status indicator (green dot = connected, grey = offline)
+    let status_dot = gtk::Box::new(Orientation::Horizontal, 0);
+    status_dot.add_css_class("status-dot");
+    status_dot.set_halign(gtk::Align::Center);
+    status_dot.set_valign(gtk::Align::Center);
+    let dev_status_lbl = label("Offline", "muted");
+    let dev_row = row(8);
+    dev_row.add_css_class("dev-status");
+    dev_row.set_valign(gtk::Align::Center);
+    dev_row.set_tooltip_text(Some("Disconnected"));
+    dev_row.append(&svg_icon(
+        include_bytes!("../assets/icons/keyboard.svg"),
+        "Keyboard connection",
+    ));
+    dev_row.append(&status_dot);
+    dev_row.append(&dev_status_lbl);
+
+    let keyboard = keyboard_view(&state, true);
+    let mut nav_labels: Vec<gtk::Label> = Vec::new();
+    let mut nav_buttons: Vec<gtk::ToggleButton> = Vec::new();
+    let mut nav_contents: Vec<gtk::Box> = Vec::new();
     let mut first: Option<gtk::ToggleButton> = None;
-    for (name, title, icon) in [
-        ("lighting", "Lighting", "weather-clear-night-symbolic"),
-        ("keymap", "Key assignments", "input-keyboard-symbolic"),
-        ("macros", "Macros", "media-record-symbolic"),
-        ("profiles", "Profiles", "folder-symbolic"),
-        ("device", "Device", "preferences-system-symbolic"),
+    for (name, title, svg_bytes) in [
+        ("lighting", "Lighting", include_bytes!("../assets/icons/effect.svg").as_slice()),
+        ("keymap", "Keymap", include_bytes!("../assets/icons/keyboard.svg").as_slice()),
+        ("macros", "Macros", include_bytes!("../assets/icons/macro.svg").as_slice()),
+        ("profiles", "Profiles", include_bytes!("../assets/icons/folder.svg").as_slice()),
+        ("device", "Device", include_bytes!("../assets/icons/settings.svg").as_slice()),
     ] {
         let nav = gtk::ToggleButton::new();
         nav.add_css_class("nav");
-        let contents = row(13);
-        contents.append(&gtk::Image::from_icon_name(icon));
-        contents.append(&label(title, ""));
+        nav.set_tooltip_text(Some(title));
+        let contents = row(12);
+        contents.set_valign(gtk::Align::Center);
+        contents.append(&svg_icon(svg_bytes, title));
+        let lbl = label(title, "");
+        nav_labels.push(lbl.clone());
+        contents.append(&lbl);
         nav.set_child(Some(&contents));
+        nav_buttons.push(nav.clone());
+        nav_contents.push(contents);
         if let Some(first) = &first {
             nav.set_group(Some(first));
         } else {
@@ -289,16 +339,54 @@ fn build(app: &gtk::Application) {
     let spacer = column(0);
     spacer.set_vexpand(true);
     sidebar.append(&spacer);
-
-    sidebar.append(&label("DETECTED KEYBOARD", "eyebrow"));
-    sidebar.append(&dev_name);
-    sidebar.append(&dev_keys);
-    sidebar.append(&badge);
+    sidebar.append(&dev_row);
 
     {
         let sidebar = sidebar.clone();
+        let brand_row = brand_row.clone();
+        let brand_box = brand_box.clone();
+        let dev_row = dev_row.clone();
+        let dev_status_lbl = dev_status_lbl.clone();
+        let nav_labels = nav_labels.clone();
+        let nav_buttons = nav_buttons.clone();
+        let nav_contents = nav_contents.clone();
+        let apply_sidebar = move |open: bool| {
+            brand_box.set_visible(open);
+            dev_status_lbl.set_visible(open);
+            for l in &nav_labels {
+                l.set_visible(open);
+            }
+            if open {
+                sidebar.set_width_request(184);
+                sidebar.set_spacing(10);
+                sidebar.remove_css_class("collapsed");
+                brand_row.set_halign(gtk::Align::Fill);
+                dev_row.set_orientation(Orientation::Horizontal);
+                dev_row.set_spacing(8);
+                dev_row.set_halign(gtk::Align::Start);
+                for (b, c) in nav_buttons.iter().zip(nav_contents.iter()) {
+                    b.set_halign(gtk::Align::Fill);
+                    c.set_halign(gtk::Align::Start);
+                    c.set_spacing(12);
+                }
+            } else {
+                sidebar.set_width_request(48);
+                sidebar.set_spacing(14);
+                sidebar.add_css_class("collapsed");
+                brand_row.set_halign(gtk::Align::Center);
+                dev_row.set_orientation(Orientation::Vertical);
+                dev_row.set_spacing(5);
+                dev_row.set_halign(gtk::Align::Center);
+                for (b, c) in nav_buttons.iter().zip(nav_contents.iter()) {
+                    b.set_halign(gtk::Align::Center);
+                    c.set_halign(gtk::Align::Center);
+                    c.set_spacing(0);
+                }
+            }
+        };
+        apply_sidebar(false);
         toggle_sidebar.connect_toggled(move |btn| {
-            sidebar.set_visible(btn.is_active());
+            apply_sidebar(btn.is_active());
         });
     }
 
@@ -344,12 +432,12 @@ fn build(app: &gtk::Application) {
     root.append(&body);
     window.set_child(Some(&root));
     {
-        let (s, st, badge, dev_name, dev_keys, k) = (
+        let (s, st, status_dot, dev_status_lbl, dev_row, k) = (
             state.clone(),
             status.clone(),
-            badge.clone(),
-            dev_name.clone(),
-            dev_keys.clone(),
+            status_dot.clone(),
+            dev_status_lbl.clone(),
+            dev_row.clone(),
             keyboard.clone(),
         );
         glib::timeout_add_local(Duration::from_millis(80), move || {
@@ -380,18 +468,16 @@ fn build(app: &gtk::Application) {
                             }
                             s.borrow_mut().snapshot = Some(snapshot);
                         }
-                        dev_name.set_text("Phantom TKL");
-                        dev_keys.set_text(&format!("{} keys", model::layout().len()));
-                        badge.set_text("●  CONNECTED");
-                        badge.add_css_class("connected");
+                        status_dot.add_css_class("online");
+                        dev_status_lbl.set_text("Connected");
+                        dev_row.set_tooltip_text(Some("Phantom TKL · Connected (320f:505b)"));
                         st.set_text(done.message);
                     }
                     Err(e) => {
                         st.set_text(&e);
-                        dev_name.set_text("No keyboard");
-                        dev_keys.set_text("0 keys");
-                        badge.set_text("DISCONNECTED");
-                        badge.remove_css_class("connected");
+                        status_dot.remove_css_class("online");
+                        dev_status_lbl.set_text("Offline");
+                        dev_row.set_tooltip_text(Some("Keyboard disconnected"));
                     }
                 }
             }
@@ -825,24 +911,33 @@ fn calculate_key_color(
 fn keyboard_view(state: &Shared, select: bool) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::new();
     area.set_content_width(888);
-    area.set_content_height(300);
+    area.set_content_height(360);
     area.set_hexpand(true);
 
     let start_time = std::time::Instant::now();
     let frame_time_micros = std::rc::Rc::new(std::cell::Cell::new(0i64));
     let base_time = std::rc::Rc::new(std::cell::Cell::new(None));
+    let was_connected = std::rc::Rc::new(std::cell::Cell::new(state.borrow().snapshot.is_some()));
     {
+        let state = state.clone();
         let frame_time_micros = frame_time_micros.clone();
         let base_time = base_time.clone();
+        let was_connected = was_connected.clone();
         area.add_tick_callback(move |area, clock| {
-            let t = clock.frame_time();
-            if t > 0 {
-                if base_time.get().is_none() {
-                    base_time.set(Some(t));
+            let connected = state.borrow().snapshot.is_some();
+            if connected {
+                let t = clock.frame_time();
+                if t > 0 {
+                    if base_time.get().is_none() {
+                        base_time.set(Some(t));
+                    }
+                    frame_time_micros.set(t - base_time.get().unwrap_or(0));
                 }
-                frame_time_micros.set(t - base_time.get().unwrap_or(0));
+                area.queue_draw();
+            } else if was_connected.get() {
+                area.queue_draw();
             }
-            area.queue_draw();
+            was_connected.set(connected);
             glib::ControlFlow::Continue
         });
     }
@@ -857,9 +952,10 @@ fn keyboard_view(state: &Shared, select: bool) -> gtk::DrawingArea {
                 start_time.elapsed().as_secs_f64()
             };
             let s = state.borrow();
+            let connected = s.snapshot.is_some();
             let p = &s.library.profiles[s.library.selected];
             let keys = model::layout();
-            let scale = (w as f64 / 902.0).min(h as f64 / 320.0);
+            let scale = (w as f64 / 892.0).min(h as f64 / 306.0);
             let ox = (w as f64 - 888.0 * scale) / 2.0;
             let oy = (h as f64 - 300.0 * scale) / 2.0;
             cr.translate(ox, oy);
@@ -870,22 +966,54 @@ fn keyboard_view(state: &Shared, select: bool) -> gtk::DrawingArea {
                     && s.snapshot
                         .as_ref()
                         .is_none_or(|snap| snap.key_index(&key).is_some());
-                let (r, g, b) = calculate_key_color(&key, p, elapsed, s.snapshot.as_ref());
+                let (r, g, b) = if connected {
+                    calculate_key_color(&key, p, elapsed, s.snapshot.as_ref())
+                } else {
+                    (0.22, 0.22, 0.22)
+                };
                 rounded(cr, key.x, key.y, key.width, key.height, 6.0);
                 cr.set_source_rgb(0.05, 0.05, 0.05);
                 let _ = cr.fill();
                 rounded(cr, key.x, key.y, key.width, key.height - 3., 6.);
-                cr.set_source_rgb(0.12 + r * 0.07, 0.12 + g * 0.07, 0.12 + b * 0.07);
+                cr.set_source_rgb(
+                    0.12 + if connected { r * 0.07 } else { 0.0 },
+                    0.12 + if connected { g * 0.07 } else { 0.0 },
+                    0.12 + if connected { b * 0.07 } else { 0.0 },
+                );
                 let _ = cr.fill_preserve();
                 cr.set_line_width(if selected { 2.5 } else { 1. });
-                cr.set_source_rgba(r, g, b, if selected { 1.0 } else { 0.4 });
+                cr.set_source_rgba(
+                    r,
+                    g,
+                    b,
+                    if selected {
+                        1.0
+                    } else if connected {
+                        0.4
+                    } else {
+                        0.18
+                    },
+                );
                 let _ = cr.stroke();
-                cr.set_source_rgba(r, g, b, 0.6 * p.lighting.brightness as f64 / 4.);
-                cr.rectangle(key.x + 8., key.y + key.height - 3., key.width - 16., 1.5);
-                let _ = cr.fill();
+                if connected {
+                    cr.set_source_rgba(r, g, b, 0.6 * p.lighting.brightness as f64 / 4.);
+                    cr.rectangle(key.x + 8., key.y + key.height - 3., key.width - 16., 1.5);
+                    let _ = cr.fill();
+                }
                 cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
                 cr.set_font_size(if key.label.len() > 5 { 10. } else { 12. });
-                cr.set_source_rgba(0.92, 0.92, 0.92, if available { 1.0 } else { 0.25 });
+                cr.set_source_rgba(
+                    0.92,
+                    0.92,
+                    0.92,
+                    if !connected {
+                        0.32
+                    } else if available {
+                        1.0
+                    } else {
+                        0.25
+                    },
+                );
                 if let Some(angle) = match key.label.as_str() {
                     "↑" => Some(-90.),
                     "↓" => Some(90.),
@@ -929,7 +1057,7 @@ fn keyboard_view(state: &Shared, select: bool) -> gtk::DrawingArea {
         let click = gtk::GestureClick::new();
         let (s, a) = (state.clone(), area.clone());
         click.connect_pressed(move |_, _, x, y| {
-            let scale = (a.width() as f64 / 902.).min(a.height() as f64 / 320.);
+            let scale = (a.width() as f64 / 892.).min(a.height() as f64 / 306.);
             let ox = (a.width() as f64 - 888. * scale) / 2.;
             let oy = (a.height() as f64 - 300. * scale) / 2.;
             let (x, y) = ((x - ox) / scale, (y - oy) / scale);
@@ -981,44 +1109,84 @@ fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     cr.close_path();
 }
 
+fn svg_icon(bytes: &'static [u8], tooltip: &str) -> gtk::Image {
+    let gbytes = glib::Bytes::from_static(bytes);
+    let img = match gdk::Texture::from_bytes(&gbytes) {
+        Ok(tex) => gtk::Image::from_paintable(Some(&tex)),
+        Err(_) => gtk::Image::new(),
+    };
+    img.set_pixel_size(18);
+    img.set_tooltip_text(Some(tooltip));
+    img
+}
+
 fn lighting_page(
     s: &Shared,
     tx: &mpsc::Sender<Job>,
     status: &gtk::Label,
     keyboard: &gtk::DrawingArea,
 ) -> gtk::Box {
-    let page = column(23);
-    let top = row(10);
-    let spacer = column(0);
-    spacer.set_hexpand(true);
-    top.append(&spacer);
-    let apply = button("Apply lighting  ↗", true);
-    apply.set_valign(gtk::Align::Center);
-    {
-        let (s, tx, st) = (s.clone(), tx.clone(), status.clone());
-        apply.connect_clicked(move |_| start_job(&s, &tx, &st, Job::Lighting(current(&s))));
-    }
-    top.append(&apply);
-    page.append(&top);
+    const ICON_BRIGHTNESS: &[u8] = include_bytes!("../assets/icons/brightness.svg");
+    const ICON_SPEED: &[u8] = include_bytes!("../assets/icons/speed.svg");
+    const ICON_EFFECT: &[u8] = include_bytes!("../assets/icons/effect.svg");
+    const ICON_DIRECTION: &[u8] = include_bytes!("../assets/icons/direction.svg");
+    const ICON_LAYERS: &[u8] = include_bytes!("../assets/icons/layers.svg");
+
+    // Debounced auto-flush: sends lighting updates straight to hardware as the user interacts
+    let pending_flush: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let flush = {
+        let (s, tx, st, pending) = (s.clone(), tx.clone(), status.clone(), pending_flush.clone());
+        Rc::new(move || {
+            if s.borrow().snapshot.is_none() {
+                return;
+            }
+            if let Some(id) = pending.borrow_mut().take() {
+                id.remove();
+            }
+            let (s2, tx2, st2, pending2) = (s.clone(), tx.clone(), st.clone(), pending.clone());
+            let id = glib::timeout_add_local(Duration::from_millis(120), move || {
+                if s2.borrow().snapshot.is_none() {
+                    *pending2.borrow_mut() = None;
+                    return glib::ControlFlow::Break;
+                }
+                if s2.borrow().busy {
+                    return glib::ControlFlow::Continue;
+                }
+                *pending2.borrow_mut() = None;
+                start_job(&s2, &tx2, &st2, Job::Lighting(current(&s2)));
+                glib::ControlFlow::Break
+            });
+            *pending.borrow_mut() = Some(id);
+        })
+    };
+
+    let p = current(s);
+    let page = column(0);
+    page.set_vexpand(true);
+
     let hero = column(20);
     hero.add_css_class("keyboard-card");
-    let hr = row(10);
-    let text = label("PHANTOM TKL", "eyebrow");
-    text.set_hexpand(true);
-    hr.append(&text);
-    hr.append(&label("LIGHTING PREVIEW", "pill"));
-    hero.append(&hr);
-    hero.append(keyboard);
-    page.append(&hero);
-    let controls = row(18);
-    controls.set_homogeneous(true);
-    let effect = card(
-        "01  /  The effect",
-        "Choose how your keyboard comes to life.",
-    );
+    hero.set_vexpand(true);
+
+    // --- Header bar: brand | [icon + effect] | [icon + dir/group/slot] ---
+    let hr = row(16);
+    hr.set_valign(gtk::Align::Center);
+    let brand = label("PHANTOM TKL", "eyebrow");
+    brand.set_valign(gtk::Align::Center);
+    hr.append(&brand);
+
+    let left_spacer = column(0);
+    left_spacer.set_hexpand(true);
+    hr.append(&left_spacer);
+
+    // Box 1: Effect icon + dropdown
+    let effect_box = row(8);
+    effect_box.add_css_class("hero-icon-box");
+    effect_box.set_valign(gtk::Align::Center);
+    effect_box.append(&svg_icon(ICON_EFFECT, "Effect"));
     let names: Vec<&str> = model::EFFECTS.iter().map(|e| e.1).collect();
     let modes = gtk::DropDown::from_strings(&names);
-    let p = current(s);
+    modes.set_width_request(156);
     modes.set_selected(
         model::EFFECTS
             .iter()
@@ -1026,15 +1194,15 @@ fn lighting_page(
             .unwrap_or(0) as u32,
     );
     {
-        let (s, k) = (s.clone(), keyboard.clone());
+        let (s, k, fl) = (s.clone(), keyboard.clone(), flush.clone());
         modes.connect_selected_notify(move |d| {
             if let Some(e) = model::EFFECTS.get(d.selected() as usize) {
                 edit(&s, |p| p.lighting.mode = e.0);
                 k.queue_draw();
+                fl();
             }
         });
     }
-    effect.append(&modes);
     {
         let w = modes.clone();
         on_profile_change(s, &modes, move |p| {
@@ -1046,98 +1214,51 @@ fn lighting_page(
             )
         });
     }
-    let mut animation_scale = None;
-    for (title, value, is_speed) in [
-        ("Brightness", p.lighting.brightness, false),
-        ("Animation speed", p.lighting.speed, true),
-    ] {
-        let r = row(0);
-        let title = label(title, "muted");
-        title.set_hexpand(true);
-        r.append(&title);
-        let val = label(&format!("{}%", value * 25), "");
-        r.append(&val);
-        effect.append(&r);
-        let scale = gtk::Scale::with_range(Orientation::Horizontal, 0., 4., 1.);
-        scale.set_value(value as f64);
-        scale.set_draw_value(false);
-        if is_speed {
-            animation_scale = Some(scale.clone());
-        }
-        {
-            let (s, k) = (s.clone(), keyboard.clone());
-            scale.connect_value_changed(move |v| {
-                let n = v.value() as u8;
-                val.set_text(&format!("{}%", n * 25));
-                edit(&s, |p| {
-                    if is_speed {
-                        p.lighting.speed = n
-                    } else {
-                        p.lighting.brightness = n
-                    }
-                });
-                k.queue_draw();
-            });
-        }
-        effect.append(&scale);
-        {
-            let w = scale.clone();
-            on_profile_change(s, &scale, move |p| {
-                w.set_value(if is_speed {
-                    p.lighting.speed
-                } else {
-                    p.lighting.brightness
-                } as f64)
-            });
-        }
-    }
-    let dir = gtk::DropDown::from_strings(&[
-        "Direction  ·  Default",
-        "Direction  ·  Left",
-        "Direction  ·  Right",
-        "Direction  ·  Up",
-        "Direction  ·  Down",
-    ]);
-    dir.set_selected(p.lighting.direction as u32);
+    effect_box.append(&modes);
+    when_connected(s, &effect_box);
+    hr.append(&effect_box);
+
+    // Box 2: Contextual second dropdown (Direction OR Surmount Palette OR Custom Slot)
+    let secondary_box = row(8);
+    secondary_box.add_css_class("hero-icon-box");
+    secondary_box.set_valign(gtk::Align::Center);
+    let secondary_icon = svg_icon(ICON_DIRECTION, "Direction / Group / Slot");
+    let layers_tex = gdk::Texture::from_bytes(&glib::Bytes::from_static(ICON_LAYERS)).ok();
+    let dir_tex = gdk::Texture::from_bytes(&glib::Bytes::from_static(ICON_DIRECTION)).ok();
+    secondary_box.append(&secondary_icon);
+
+    let dir = gtk::DropDown::from_strings(&["Right to left", "Left to right"]);
+    dir.set_width_request(164);
+    dir.set_selected(p.lighting.direction.min(1) as u32);
     {
-        let s = s.clone();
+        let (s, k, fl) = (s.clone(), keyboard.clone(), flush.clone());
         dir.connect_selected_notify(move |d| {
             if d.selected() < 2 {
                 edit(&s, |p| p.lighting.direction = d.selected() as u8);
+                k.queue_draw();
+                fl();
             }
         });
     }
-    effect.append(&dir);
     {
         let w = dir.clone();
         on_profile_change(s, &dir, move |p| {
-            w.set_selected(p.lighting.direction as u32)
+            w.set_selected(p.lighting.direction.min(1) as u32)
         });
     }
-    let preset = gtk::DropDown::from_strings(&[
-        "Surmount · Palette 1",
-        "Surmount · Palette 2",
-        "Surmount · Palette 3",
-        "Surmount · Palette 4",
-    ]);
+    secondary_box.append(&dir);
+
+    let preset = gtk::DropDown::from_strings(&["Palette 1", "Palette 2", "Palette 3", "Palette 4"]);
+    preset.set_width_request(140);
     preset.set_selected(p.lighting.surmount_preset as u32);
-    preset.set_visible(p.lighting.mode == 17);
     {
-        let s = s.clone();
+        let (s, k, fl) = (s.clone(), keyboard.clone(), flush.clone());
         preset.connect_selected_notify(move |w| {
             if w.selected() < 4 {
                 edit(&s, |p| p.lighting.surmount_preset = w.selected() as u8);
+                k.queue_draw();
+                fl();
             }
-        });
-    }
-    {
-        let w = preset.clone();
-        modes.connect_selected_notify(move |d| {
-            w.set_visible(
-                model::EFFECTS
-                    .get(d.selected() as usize)
-                    .is_some_and(|e| e.0 == 17),
-            );
         });
     }
     {
@@ -1146,42 +1267,159 @@ fn lighting_page(
             w.set_selected(p.lighting.surmount_preset as u32)
         });
     }
-    effect.append(&preset);
-    controls.append(&effect);
-    let color = card("02  /  The palette", "Find your signature color.");
-    let rainbow = row(10);
-    let t = label("Spectrum colors", "muted");
-    t.set_hexpand(true);
-    rainbow.append(&t);
-    let sw = gtk::Switch::new();
-    sw.set_active(p.lighting.rainbow);
-    rainbow.append(&sw);
+    secondary_box.append(&preset);
+
+    let slots = gtk::DropDown::from_strings(&[
+        "Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5", "Slot 6", "Slot 7", "Slot 8", "Slot 9",
+        "Slot 10",
+    ]);
+    slots.set_width_request(120);
+    slots.set_selected(p.lighting.custom_slot as u32);
     {
-        let (s, k) = (s.clone(), keyboard.clone());
-        sw.connect_active_notify(move |w| {
-            edit(&s, |p| p.lighting.rainbow = w.is_active());
-            k.queue_draw();
+        let (s, fl) = (s.clone(), flush.clone());
+        slots.connect_selected_notify(move |w| {
+            edit(&s, |p| p.lighting.custom_slot = w.selected() as u8);
+            fl();
         });
     }
-    color.append(&rainbow);
     {
-        let w = sw.clone();
-        on_profile_change(s, &sw, move |p| w.set_active(p.lighting.rainbow));
+        let w = slots.clone();
+        on_profile_change(s, &slots, move |p| {
+            w.set_selected(p.lighting.custom_slot as u32)
+        });
     }
-    let color_inputs = column(12);
-    let swatches = row(5);
+    secondary_box.append(&slots);
+    when_connected(s, &secondary_box);
+    hr.append(&secondary_box);
+
+    let right_spacer = column(0);
+    right_spacer.set_hexpand(true);
+    hr.append(&right_spacer);
+    hero.append(&hr);
+
+    // --- Body: [Brightness slider] [Speed slider] | [Keyboard preview + click palette] ---
+    let main_row = row(22);
+    main_row.set_vexpand(true);
+    main_row.set_valign(gtk::Align::Center);
+
+    let sliders = row(18);
+    sliders.set_valign(gtk::Align::Center);
+    sliders.set_margin_start(6);
+    sliders.set_margin_end(6);
+
+    // Vertical Brightness Slider
+    let bright_col = column(10);
+    bright_col.set_halign(gtk::Align::Center);
+    bright_col.append(&svg_icon(ICON_BRIGHTNESS, "Brightness (0–100%)"));
+    let bright_scale = gtk::Scale::with_range(Orientation::Vertical, 0., 4., 1.);
+    bright_scale.add_css_class("vslider");
+    bright_scale.set_inverted(true);
+    bright_scale.set_draw_value(false);
+    bright_scale.set_value(p.lighting.brightness as f64);
+    bright_scale.set_tooltip_text(Some(&format!("Brightness: {}%", p.lighting.brightness * 25)));
+    {
+        let (s, k, fl) = (s.clone(), keyboard.clone(), flush.clone());
+        bright_scale.connect_value_changed(move |v| {
+            let n = v.value() as u8;
+            v.set_tooltip_text(Some(&format!("Brightness: {}%", n * 25)));
+            edit(&s, |p| p.lighting.brightness = n);
+            k.queue_draw();
+            fl();
+        });
+    }
+    {
+        let w = bright_scale.clone();
+        on_profile_change(s, &bright_scale, move |p| {
+            w.set_value(p.lighting.brightness as f64);
+        });
+    }
+    bright_col.append(&bright_scale);
+    sliders.append(&bright_col);
+
+    // Vertical Speed Slider (hidden when effect has no speed control)
+    let speed_col = column(10);
+    speed_col.set_halign(gtk::Align::Center);
+    speed_col.append(&svg_icon(ICON_SPEED, "Animation speed"));
+    let speed_scale = gtk::Scale::with_range(Orientation::Vertical, 0., 4., 1.);
+    speed_scale.add_css_class("vslider");
+    speed_scale.set_inverted(true);
+    speed_scale.set_draw_value(false);
+    speed_scale.set_value(p.lighting.speed as f64);
+    speed_scale.set_tooltip_text(Some(&format!("Speed: {}%", p.lighting.speed * 25)));
+    {
+        let (s, k, fl) = (s.clone(), keyboard.clone(), flush.clone());
+        speed_scale.connect_value_changed(move |v| {
+            let n = v.value() as u8;
+            v.set_tooltip_text(Some(&format!("Speed: {}%", n * 25)));
+            edit(&s, |p| p.lighting.speed = n);
+            k.queue_draw();
+            fl();
+        });
+    }
+    {
+        let w = speed_scale.clone();
+        on_profile_change(s, &speed_scale, move |p| {
+            w.set_value(p.lighting.speed as f64);
+        });
+    }
+    speed_col.append(&speed_scale);
+    sliders.append(&speed_col);
+
+    when_connected(s, &sliders);
+    main_row.append(&sliders);
+
+    // Keyboard preview (expands to fill card; clicking opens Color Palette popover)
+    keyboard.set_hexpand(true);
+    keyboard.set_vexpand(true);
+    main_row.append(keyboard);
+    hero.append(&main_row);
+    page.append(&hero);
+
+    // --- Color Palette Popover (opens when clicking on the keyboard preview) ---
+    let popover = gtk::Popover::new();
+    popover.set_parent(keyboard);
+    popover.set_has_arrow(true);
+    popover.set_position(gtk::PositionType::Bottom);
+    let pop_box = column(12);
+    pop_box.add_css_class("popover-palette");
+    pop_box.set_width_request(240);
+
+    let rainbow_row = row(10);
+    let r_lbl = label("Rainbow / Spectrum", "muted");
+    r_lbl.set_hexpand(true);
+    rainbow_row.append(&r_lbl);
+    let rainbow_sw = gtk::Switch::new();
+    rainbow_sw.set_active(p.lighting.rainbow);
+    rainbow_row.append(&rainbow_sw);
+    {
+        let (s, k, fl) = (s.clone(), keyboard.clone(), flush.clone());
+        rainbow_sw.connect_active_notify(move |w| {
+            edit(&s, |p| p.lighting.rainbow = w.is_active());
+            k.queue_draw();
+            fl();
+        });
+    }
+    {
+        let w = rainbow_sw.clone();
+        on_profile_change(s, &rainbow_sw, move |p| w.set_active(p.lighting.rainbow));
+    }
+    pop_box.append(&rainbow_row);
+
+    let color_inputs = column(10);
+    let swatches = row(6);
     let hex = gtk::Entry::new();
     hex.set_text(&format!(
         "#{:02X}{:02X}{:02X}",
         p.lighting.color[0], p.lighting.color[1], p.lighting.color[2]
     ));
     for c in [
-        [188, 162, 255],
-        [113, 196, 255],
-        [113, 230, 180],
-        [255, 197, 107],
-        [255, 121, 154],
-        [239, 239, 250],
+        [255, 255, 255],
+        [255, 65, 65],
+        [255, 165, 40],
+        [80, 230, 140],
+        [65, 175, 255],
+        [185, 110, 255],
+        [255, 95, 155],
     ] {
         let b = gtk::Button::new();
         b.add_css_class("swatch");
@@ -1191,12 +1429,14 @@ fn lighting_page(
             c[0], c[1], c[2], c[0], c[1], c[2]
         ));
         b.add_css_class(&format!("swatch-{}-{}-{}", c[0], c[1], c[2]));
-        gtk::style_context_add_provider_for_display(
-            &gdk::Display::default().unwrap(),
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
-        );
-        let (s, k, hex) = (s.clone(), keyboard.clone(), hex.clone());
+        if let Some(display) = gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            );
+        }
+        let (s, k, hex, fl) = (s.clone(), keyboard.clone(), hex.clone(), flush.clone());
         b.connect_clicked(move |_| {
             edit(&s, |p| {
                 p.lighting.color = c;
@@ -1205,6 +1445,7 @@ fn lighting_page(
             s.borrow_mut().revision += 1;
             hex.set_text(&format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
             k.queue_draw();
+            fl();
         });
         swatches.append(&b);
     }
@@ -1221,7 +1462,7 @@ fn lighting_page(
         });
     }
     {
-        let (s, k, st) = (s.clone(), keyboard.clone(), status.clone());
+        let (s, k, st, fl) = (s.clone(), keyboard.clone(), status.clone(), flush.clone());
         hex.connect_changed(move |e| {
             let text = e.text();
             let t = text.trim_start_matches('#');
@@ -1229,10 +1470,14 @@ fn lighting_page(
                 && let Ok(c) = u32::from_str_radix(t, 16)
             {
                 edit(&s, |p| {
-                    p.lighting.color = [(c >> 16) as u8, (c >> 8) as u8, c as u8]
+                    p.lighting.color = [(c >> 16) as u8, (c >> 8) as u8, c as u8];
+                    if p.lighting.mode != 20 {
+                        p.lighting.rainbow = false;
+                    }
                 });
                 k.queue_draw();
-                st.set_text("Color updated. Apply lighting to send it to the keyboard.");
+                st.set_text("Color updated.");
+                fl();
             }
         });
     }
@@ -1241,7 +1486,7 @@ fn lighting_page(
         let (s, hex) = (s.clone(), hex.clone());
         choose.connect_clicked(move |button| {
             let dialog = gtk::ColorDialog::builder()
-                .title("Choose your color")
+                .title("Choose color")
                 .with_alpha(false)
                 .build();
             let c = current(&s).lighting.color;
@@ -1270,84 +1515,20 @@ fn lighting_page(
         });
     }
     color_inputs.append(&choose);
-    color.append(&color_inputs);
-    let palette_note = label("", "subtle");
-    palette_note.set_wrap(true);
-    color.append(&palette_note);
+    pop_box.append(&color_inputs);
+
+    // Custom mode painting controls inside the palette popover
+    let custom_actions = row(6);
+    custom_actions.set_homogeneous(true);
+    let paint_one = button("Paint key", false);
+    paint_one.add_css_class("action-small");
+    let paint_all = button("Paint all", false);
+    paint_all.add_css_class("action-small");
+    let clear_paint = button("Clear", false);
+    clear_paint.add_css_class("action-small");
     {
-        let (s, dir, rainbow, color_inputs, note, scale) = (
-            s.clone(),
-            dir.clone(),
-            rainbow.clone(),
-            color_inputs.clone(),
-            palette_note.clone(),
-            animation_scale.unwrap(),
-        );
-        let initial_mode = current(&s).lighting.mode;
-        let update = move |mode: u8| {
-            let caps = model::effect_controls(mode);
-            color_inputs.set_sensitive(caps.color);
-            rainbow.set_sensitive(caps.rainbow);
-            scale.set_sensitive(caps.speed);
-            dir.set_sensitive(caps.direction);
-            let directions: &[&str] = match mode {
-                3 => &["Clockwise", "Counterclockwise"],
-                12 => &["Bottom to top", "Top to bottom"],
-                18 => &["Outside to inside", "Inside to outside"],
-                _ => &["Right to left", "Left to right"],
-            };
-            let direction = current(&s).lighting.direction.min(1) as u32;
-            dir.set_model(Some(&gtk::StringList::new(directions)));
-            dir.set_selected(direction);
-            note.set_text(if !caps.color {
-                "This effect uses its own colors."
-            } else if mode == 20 {
-                "Choose a brush color, then paint keys below."
-            } else {
-                "Turn off Spectrum colors to use your chosen color."
-            });
-        };
-        update(initial_mode);
-        modes.connect_selected_notify(move |d| {
-            if let Some(e) = model::EFFECTS.get(d.selected() as usize) {
-                update(e.0);
-            }
-        });
-    }
-    let save = button("Save to profile", false);
-    {
-        let (s, st) = (s.clone(), status.clone());
-        save.connect_clicked(move |_| status_set(&st, s.borrow().library.save(), "Profile saved."));
-    }
-    color.append(&save);
-    controls.append(&color);
-    page.append(&controls);
-    let custom = card(
-        "Paint individual keys",
-        "Select a key and paint it with the current palette color. Apply lighting when you're ready.",
-    );
-    let custom_mode = button("Edit custom lighting", false);
-    {
-        let s = s.clone();
-        custom_mode.connect_clicked(move |_| {
-            edit(&s, |p| p.lighting.mode = 20);
-            s.borrow_mut().revision += 1;
-        });
-    }
-    custom.append(&custom_mode);
-    let paint = keyboard_view(s, true);
-    custom.append(&paint);
-    {
-        let w = paint.clone();
-        on_profile_change(s, &paint, move |_| w.queue_draw());
-    }
-    let actions = row(8);
-    let one = button("Paint selected key", false);
-    let all = button("Paint all keys", false);
-    let clear = button("Discard staged painting", false);
-    {
-        let (s, st, paint) = (s.clone(), status.clone(), paint.clone());
-        one.connect_clicked(move |_| {
+        let (s, st, k, fl) = (s.clone(), status.clone(), keyboard.clone(), flush.clone());
+        paint_one.connect_clicked(move |_| {
             let id = s.borrow().selected;
             if let Some(id) = id {
                 edit(&s, |p| {
@@ -1355,16 +1536,17 @@ fn lighting_page(
                     p.lighting.mode = 20;
                 });
                 s.borrow_mut().revision += 1;
-                paint.queue_draw();
-                st.set_text("Key painted. Apply lighting to send your custom colors.");
+                k.queue_draw();
+                st.set_text("Key painted.");
+                fl();
             } else {
-                st.set_text("Select a key in the keyboard above.");
+                st.set_text("Click a key first.");
             }
         });
     }
     {
-        let (s, paint) = (s.clone(), paint.clone());
-        all.connect_clicked(move |_| {
+        let (s, k, fl) = (s.clone(), keyboard.clone(), flush.clone());
+        paint_all.connect_clicked(move |_| {
             let keys: Vec<_> = model::layout()
                 .into_iter()
                 .filter(|key| state_key_available(&s, key.id))
@@ -1376,95 +1558,199 @@ fn lighting_page(
                 p.lighting.mode = 20;
             });
             s.borrow_mut().revision += 1;
-            paint.queue_draw();
+            k.queue_draw();
+            fl();
         });
     }
     {
-        let (s, paint) = (s.clone(), paint.clone());
-        clear.connect_clicked(move |_| {
+        let (s, k, fl) = (s.clone(), keyboard.clone(), flush.clone());
+        clear_paint.connect_clicked(move |_| {
             edit(&s, |p| p.colors.clear());
-            paint.queue_draw();
+            k.queue_draw();
+            fl();
         });
     }
-    actions.append(&one);
-    actions.append(&all);
-    actions.append(&clear);
-    custom.append(&actions);
-    let slots = gtk::DropDown::from_strings(&[
-        "Custom slot 1",
-        "Custom slot 2",
-        "Custom slot 3",
-        "Custom slot 4",
-        "Custom slot 5",
-        "Custom slot 6",
-        "Custom slot 7",
-        "Custom slot 8",
-        "Custom slot 9",
-        "Custom slot 10",
-    ]);
-    slots.set_selected(current(s).lighting.custom_slot as u32);
+    custom_actions.append(&paint_one);
+    custom_actions.append(&paint_all);
+    custom_actions.append(&clear_paint);
+    pop_box.append(&custom_actions);
+
+    let palette_note = label("", "subtle");
+    palette_note.set_wrap(true);
+    pop_box.append(&palette_note);
+    popover.set_child(Some(&pop_box));
+
+    // Open color palette popover when clicking the keyboard preview (clamped to avoid overflow)
     {
-        let s = s.clone();
-        slots.connect_selected_notify(move |w| {
-            edit(&s, |p| p.lighting.custom_slot = w.selected() as u8)
+        let (s, pop, kb) = (s.clone(), popover.clone(), keyboard.clone());
+        let click = gtk::GestureClick::new();
+        click.connect_released(move |_, _, x, y| {
+            if s.borrow().snapshot.is_none() {
+                return;
+            }
+            let half_w = 148.0;
+            let w = kb.width() as f64;
+            let h = kb.height() as f64;
+            let px = x.clamp(half_w, (w - half_w).max(half_w)) as i32;
+            let py = y.clamp(12.0, (h - 24.0).max(12.0)) as i32;
+            let rect = gdk::Rectangle::new(px, py, 1, 1);
+            pop.set_pointing_to(Some(&rect));
+            pop.popup();
         });
+        keyboard.add_controller(click);
     }
+
+    // Dynamic visibility & sensitivity update based on selected effect
     {
-        let w = slots.clone();
-        on_profile_change(s, &slots, move |p| {
-            w.set_selected(p.lighting.custom_slot as u32)
-        });
+        let (
+            s_upd,
+            dir,
+            preset,
+            slots,
+            secondary_box,
+            secondary_icon,
+            rainbow_row,
+            color_inputs,
+            custom_actions,
+            note,
+            speed_col,
+        ) = (
+            s.clone(),
+            dir.clone(),
+            preset.clone(),
+            slots.clone(),
+            secondary_box.clone(),
+            secondary_icon.clone(),
+            rainbow_row.clone(),
+            color_inputs.clone(),
+            custom_actions.clone(),
+            palette_note.clone(),
+            speed_col.clone(),
+        );
+        let update = move |mode: u8| {
+            let caps = model::effect_controls(mode);
+            // Hide speed vertical slider completely if effect has no speed control
+            speed_col.set_visible(caps.speed);
+
+            // Second top box: Direction vs Surmount Palette vs Custom Slot vs Hidden
+            let is_surmount = mode == 17;
+            let is_custom = mode == 20;
+            dir.set_visible(caps.direction);
+            preset.set_visible(is_surmount);
+            slots.set_visible(is_custom);
+            secondary_box.set_visible(caps.direction || is_surmount || is_custom);
+            if is_surmount || is_custom {
+                if let Some(tex) = &layers_tex {
+                    secondary_icon.set_paintable(Some(tex));
+                }
+                secondary_icon.set_tooltip_text(Some(if is_surmount {
+                    "Surmount palette"
+                } else {
+                    "Custom slot"
+                }));
+            } else {
+                if let Some(tex) = &dir_tex {
+                    secondary_icon.set_paintable(Some(tex));
+                }
+                secondary_icon.set_tooltip_text(Some("Direction"));
+            }
+
+            if caps.direction {
+                let directions: &[&str] = match mode {
+                    3 => &["Clockwise", "Counterclockwise"],
+                    12 => &["Bottom to top", "Top to bottom"],
+                    18 => &["Outside to inside", "Inside to outside"],
+                    _ => &["Right to left", "Left to right"],
+                };
+                let direction = current(&s_upd).lighting.direction.min(1) as u32;
+                dir.set_model(Some(&gtk::StringList::new(directions)));
+                dir.set_selected(direction);
+            }
+
+            color_inputs.set_sensitive(caps.color);
+            rainbow_row.set_visible(caps.rainbow);
+            custom_actions.set_visible(is_custom);
+            note.set_text(if !caps.color {
+                "Built-in colors for this effect."
+            } else if is_custom {
+                "Pick a color, then click Paint key or Paint all."
+            } else {
+                "Turn off Rainbow to use the selected color."
+            });
+        };
+        update(current(s).lighting.mode);
+        let update_rc = Rc::new(update);
+        {
+            let u = update_rc.clone();
+            modes.connect_selected_notify(move |d| {
+                if let Some(e) = model::EFFECTS.get(d.selected() as usize) {
+                    u(e.0);
+                }
+            });
+        }
+        {
+            let u = update_rc.clone();
+            on_profile_change(s, &modes, move |p| u(p.lighting.mode));
+        }
     }
-    custom.append(&slots);
-    let apply_custom = button("Apply custom lighting", true);
-    {
-        let (s, tx, st) = (s.clone(), tx.clone(), status.clone());
-        apply_custom.connect_clicked(move |_| {
-            edit(&s, |p| p.lighting.mode = 20);
-            s.borrow_mut().revision += 1;
-            start_job(&s, &tx, &st, Job::Lighting(current(&s)));
-        });
-    }
-    custom.append(&apply_custom);
-    page.append(&custom);
+
     page
 }
 
 fn keymap_page(s: &Shared, tx: &mpsc::Sender<Job>, status: &gtk::Label) -> gtk::Box {
-    let page = column(24);
-    let kb = card(
-        "KEY ASSIGNMENTS",
-        "Dots mark keys with an assignment in this profile.",
-    );
+    const ICON_KB: &[u8] = include_bytes!("../assets/icons/keyboard.svg");
+    const ICON_RESTORE: &[u8] = include_bytes!("../assets/icons/restore.svg");
+    const ICON_MACRO: &[u8] = include_bytes!("../assets/icons/macro.svg");
+
+    let page = column(0);
+    page.set_vexpand(true);
+
+    let kb = column(16);
+    kb.add_css_class("keyboard-card");
+    kb.set_vexpand(true);
+
+    let hdr = row(12);
+    hdr.set_valign(gtk::Align::Center);
+    hdr.append(&svg_icon(ICON_KB, "Keymap"));
+    let htitle = label("KEYMAP", "eyebrow");
+    htitle.set_hexpand(true);
+    hdr.append(&htitle);
+
+    let apply = svg_button(include_bytes!("../assets/icons/save.svg"), "Apply", true);
+    when_connected(s, &apply);
+    {
+        let (s, tx, st) = (s.clone(), tx.clone(), status.clone());
+        apply.connect_clicked(move |_| start_job(&s, &tx, &st, Job::Keys(current(&s))));
+    }
+    hdr.append(&apply);
+    kb.append(&hdr);
+
     let keys = keyboard_view(s, true);
+    keys.set_hexpand(true);
+    keys.set_vexpand(true);
     kb.append(&keys);
     page.append(&kb);
-    let selected = label("Select a key above", "section-title");
-    page.append(&selected);
-    {
-        let (s, l, k) = (s.clone(), selected.clone(), keys.clone());
-        glib::timeout_add_local(Duration::from_millis(150), move || {
-            let id = s.borrow().selected;
-            l.set_text(
-                &model::layout()
-                    .iter()
-                    .find(|key| Some(key.id) == id)
-                    .map(|key| format!("Selected: {}", key.label))
-                    .unwrap_or("Select a key above".into()),
-            );
-            k.queue_draw();
-            glib::ControlFlow::Continue
-        });
-    }
-    let editor = card(
-        "Assign a function",
-        "Fn is reserved by the keyboard firmware. Applying a profile replaces its onboard keymap.",
-    );
+
+    // Floating assignment popover anchored to the clicked key (clamped so it never overflows right)
+    let popover = gtk::Popover::new();
+    popover.set_parent(&keys);
+    popover.set_has_arrow(true);
+    popover.set_autohide(true);
+    popover.set_position(gtk::PositionType::Bottom);
+
+    let pop_box = column(10);
+    pop_box.add_css_class("popover-palette");
+    pop_box.set_width_request(264);
+    when_connected(s, &pop_box);
+
+    let selected_lbl = label("Select a key", "section-title");
+    pop_box.append(&selected_lbl);
+
     let choices = model::layout();
     let mut labels: Vec<String> = choices
         .iter()
         .filter(|k| k.id != 110)
-        .map(|k| format!("Keyboard · {}", k.label))
+        .map(|k| format!("Key · {}", k.label))
         .collect();
     let base = labels.len();
     labels.extend(
@@ -1483,10 +1769,18 @@ fn keymap_page(s: &Shared, tx: &mpsc::Sender<Job>, status: &gtk::Label) -> gtk::
     let names: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
     let targets = gtk::DropDown::from_strings(&names);
     targets.set_enable_search(true);
-    editor.append(&targets);
-    let set = button("Assign selected key", true);
+    pop_box.append(&targets);
+
+    let assign_row = row(8);
+    let set = button("Assign", true);
     {
-        let (s, st, targets) = (s.clone(), status.clone(), targets.clone());
+        let (s, st, targets, k, pop) = (
+            s.clone(),
+            status.clone(),
+            targets.clone(),
+            keys.clone(),
+            popover.clone(),
+        );
         set.connect_clicked(move |_| {
             let Some(id) = s.borrow().selected else {
                 st.set_text("Select a key first.");
@@ -1498,11 +1792,11 @@ fn keymap_page(s: &Shared, tx: &mpsc::Sender<Job>, status: &gtk::Label) -> gtk::
             }
             let n = targets.selected() as usize;
             let assignment = if n < base {
-                let keys: Vec<_> = model::layout()
+                let layout_keys: Vec<_> = model::layout()
                     .into_iter()
                     .filter(|k| k.id != 110)
                     .collect();
-                let b = keys[n].assignment.to_be_bytes();
+                let b = layout_keys[n].assignment.to_be_bytes();
                 [b[1], b[2], b[3]]
             } else {
                 match n - base {
@@ -1518,11 +1812,31 @@ fn keymap_page(s: &Shared, tx: &mpsc::Sender<Job>, status: &gtk::Label) -> gtk::
             edit(&s, |p| {
                 p.assignments.insert(id, assignment);
             });
-            st.set_text("Assignment staged. Apply keymap to send it to the keyboard.");
+            k.queue_draw();
+            pop.popdown();
+            st.set_text("Assignment staged. Click Apply.");
         });
     }
-    editor.append(&set);
-    let macro_dropdown = gtk::DropDown::from_strings(&["No macros saved"]);
+    let reset = svg_button(ICON_RESTORE, "Reset", false);
+    {
+        let (s, st, k, pop) = (s.clone(), status.clone(), keys.clone(), popover.clone());
+        reset.connect_clicked(move |_| {
+            if let Some(id) = s.borrow().selected {
+                edit(&s, |p| {
+                    p.assignments.remove(&id);
+                });
+                k.queue_draw();
+                pop.popdown();
+                st.set_text("Default assignment staged.");
+            }
+        });
+    }
+    assign_row.append(&set);
+    assign_row.append(&reset);
+    pop_box.append(&assign_row);
+
+    let macro_dropdown = gtk::DropDown::from_strings(&["No macros"]);
+    macro_dropdown.set_hexpand(true);
     let refresh_macro_dropdown = {
         let macro_dropdown = macro_dropdown.clone();
         move |p: &Profile| {
@@ -1534,7 +1848,7 @@ fn keymap_page(s: &Shared, tx: &mpsc::Sender<Job>, status: &gtk::Label) -> gtk::
                 .collect();
             let name_slices: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
             macro_dropdown.set_model(Some(&gtk::StringList::new(if name_slices.is_empty() {
-                &["No macros saved"]
+                &["No macros"]
             } else {
                 &name_slices
             })));
@@ -1544,12 +1858,19 @@ fn keymap_page(s: &Shared, tx: &mpsc::Sender<Job>, status: &gtk::Label) -> gtk::
     refresh_macro_dropdown(&current(s));
     on_profile_change(s, &macro_dropdown, refresh_macro_dropdown);
 
-    let mr = row(10);
-    mr.append(&label("Macro", "muted"));
+    let mr = row(8);
+    mr.set_valign(gtk::Align::Center);
+    mr.append(&svg_icon(ICON_MACRO, "Macro"));
     mr.append(&macro_dropdown);
-    let assign_macro = button("Assign macro", false);
+    let assign_macro = button("Bind", false);
     {
-        let (s, st, macro_dropdown) = (s.clone(), status.clone(), macro_dropdown.clone());
+        let (s, st, macro_dropdown, k, pop) = (
+            s.clone(),
+            status.clone(),
+            macro_dropdown.clone(),
+            keys.clone(),
+            popover.clone(),
+        );
         assign_macro.connect_clicked(move |_| {
             let Some(id) = s.borrow().selected else {
                 st.set_text("Select a key first.");
@@ -1563,33 +1884,49 @@ fn keymap_page(s: &Shared, tx: &mpsc::Sender<Job>, status: &gtk::Label) -> gtk::
             edit(&s, |p| {
                 p.assignments.insert(id, [0x70, n as u8, 1]);
             });
+            k.queue_draw();
+            pop.popdown();
             st.set_text("Macro assignment staged.");
         });
     }
     mr.append(&assign_macro);
-    editor.append(&mr);
-    let actions = row(10);
-    let reset = button("Restore selected key", false);
+    pop_box.append(&mr);
+
+    popover.set_child(Some(&pop_box));
+
     {
-        let (s, st) = (s.clone(), status.clone());
-        reset.connect_clicked(move |_| {
-            if let Some(id) = s.borrow().selected {
-                edit(&s, |p| {
-                    p.assignments.remove(&id);
-                });
-                st.set_text("Default assignment staged.");
-            }
+        let (s, pop, selected_lbl, k) = (
+            s.clone(),
+            popover.clone(),
+            selected_lbl.clone(),
+            keys.clone(),
+        );
+        let click = gtk::GestureClick::new();
+        click.connect_released(move |_, _, x, y| {
+            let Some(id) = s.borrow().selected else {
+                return;
+            };
+            let key_label = model::layout()
+                .iter()
+                .find(|key| key.id == id)
+                .map(|key| key.label.clone())
+                .unwrap_or_else(|| "Key".to_string());
+            selected_lbl.set_text(&if id == 110 {
+                "Fn (reserved by firmware)".to_string()
+            } else {
+                format!("Key: {key_label}")
+            });
+            // Clamp pointing_to x so the 264px popover never overflows past the right edge
+            let max_x = (k.width() as f64 - 140.0).max(16.0);
+            let cx = x.clamp(16.0, max_x) as i32;
+            let cy = y.clamp(12.0, (k.height() as f64 - 12.0).max(12.0)) as i32;
+            let rect = gdk::Rectangle::new(cx, cy, 1, 1);
+            pop.set_pointing_to(Some(&rect));
+            pop.popup();
         });
+        keys.add_controller(click);
     }
-    let apply = button("Apply keymap", true);
-    {
-        let (s, tx, st) = (s.clone(), tx.clone(), status.clone());
-        apply.connect_clicked(move |_| start_job(&s, &tx, &st, Job::Keys(current(&s))));
-    }
-    actions.append(&reset);
-    actions.append(&apply);
-    editor.append(&actions);
-    page.append(&editor);
+
     page
 }
 
@@ -1621,52 +1958,54 @@ fn macros_page(s: &Shared, status: &gtk::Label, window: &gtk::ApplicationWindow)
     let events = Rc::new(RefCell::new(Vec::<MacroEvent>::new()));
     let editing_index = Rc::new(RefCell::new(Option::<usize>::None));
 
-    let page = column(20);
+    const ICON_MACRO: &[u8] = include_bytes!("../assets/icons/macro.svg");
+    const ICON_PLUS: &[u8] = include_bytes!("../assets/icons/plus.svg");
+    const ICON_RECORD: &[u8] = include_bytes!("../assets/icons/record.svg");
+    const ICON_STOP: &[u8] = include_bytes!("../assets/icons/stop.svg");
+    const ICON_PLAY: &[u8] = include_bytes!("../assets/icons/play.svg");
+    const ICON_SAVE: &[u8] = include_bytes!("../assets/icons/save.svg");
+    const ICON_TRASH: &[u8] = include_bytes!("../assets/icons/trash.svg");
+    const ICON_COPY: &[u8] = include_bytes!("../assets/icons/copy.svg");
+
+    let page = column(16);
 
     // 1. TOP CARD: Macro Library
-    let lib_card = card(
-        "Saved Macros",
-        "Hardware macros stored onboard your keyboard (capacity: 7168 bytes).",
-    );
+    let lib_card = icon_card(ICON_MACRO, "Macros");
     let list = column(6);
+    list.set_width_request(520);
     lib_card.append(&list);
     page.append(&lib_card);
 
     // 2. MIDDLE CARD: Unified Macro Editor
-    let editor_card = card(
-        "Macro Editor",
-        "Record keystrokes globally in games/apps or write events manually.",
-    );
-    let editor_title = label("CREATE NEW MACRO", "eyebrow");
+    let editor_card = icon_card(include_bytes!("../assets/icons/edit.svg"), "Editor");
+    let editor_title = label("New macro", "muted");
     editor_card.append(&editor_title);
 
-    let name_row = row(10);
+    let name_row = row(8);
     let name_entry = gtk::Entry::builder()
-        .placeholder_text("Macro name (e.g. Rapid Fire, Crouch Jump)")
+        .placeholder_text("Macro name")
         .text("My macro")
-        .hexpand(true)
+        .width_request(240)
+        .halign(gtk::Align::Start)
         .build();
-    let new_btn = button("+ New Macro", false);
+    let new_btn = svg_button(ICON_PLUS, "New", false);
     name_row.append(&name_entry);
     name_row.append(&new_btn);
     editor_card.append(&name_row);
 
     // Sequence preview
-    let seq_preview = label("No actions recorded yet.", "macro-keys");
+    let seq_preview = label("No actions yet.", "macro-keys");
     seq_preview.set_wrap(true);
     editor_card.append(&seq_preview);
 
     // Recording bar
-    let rec_bar = row(12);
-    let record_btn = button("●  Record keystrokes", false);
+    let rec_bar = row(10);
+    let record_btn = svg_button(ICON_RECORD, "Record", false);
     record_btn.set_valign(gtk::Align::Center);
     let bg_switch = gtk::Switch::new();
     bg_switch.set_active(true);
     bg_switch.set_valign(gtk::Align::Center);
-    let bg_label = label(
-        "Background recording (captures in games & background apps)",
-        "muted",
-    );
+    let bg_label = label("Global capture", "muted");
     bg_label.set_valign(gtk::Align::Center);
     rec_bar.append(&record_btn);
     rec_bar.append(&bg_switch);
@@ -1674,10 +2013,7 @@ fn macros_page(s: &Shared, status: &gtk::Label, window: &gtk::ApplicationWindow)
     editor_card.append(&rec_bar);
 
     // Recording active banner
-    let rec_banner = label(
-        "● Recording active — keystrokes are being captured. Click Stop when finished.",
-        "recording-banner",
-    );
+    let rec_banner = label("Recording — click Stop when finished.", "recording-banner");
     rec_banner.set_visible(false);
     rec_banner.set_wrap(true);
     editor_card.append(&rec_banner);
@@ -1685,7 +2021,8 @@ fn macros_page(s: &Shared, status: &gtk::Label, window: &gtk::ApplicationWindow)
     // Monospace text view
     let text_view = gtk::TextView::new();
     text_view.set_monospace(true);
-    text_view.set_height_request(150);
+    text_view.set_width_request(520);
+    text_view.set_height_request(124);
     text_view.buffer().set_text("down 4 0\nup 4 100");
     editor_card.append(&text_view);
 
@@ -1701,42 +2038,55 @@ fn macros_page(s: &Shared, status: &gtk::Label, window: &gtk::ApplicationWindow)
     }
 
     // Save & Action buttons
-    let save_actions = row(10);
-    let save_btn = button("Save Macro", true);
-    let save_as_new_btn = button("Save as New", false);
+    let save_actions = row(8);
+    let save_btn = svg_button(ICON_SAVE, "Save", true);
+    let save_as_new_btn = svg_button(ICON_COPY, "Save copy", false);
     save_as_new_btn.set_visible(false);
-    let clear_btn = button("Clear Editor", false);
+    let clear_btn = svg_button(ICON_TRASH, "Clear", false);
     save_actions.append(&save_btn);
     save_actions.append(&save_as_new_btn);
     save_actions.append(&clear_btn);
     editor_card.append(&save_actions);
     page.append(&editor_card);
 
-    // 3. BOTTOM CARD: Playback Testing
-    let playback_card = card(
-        "Playback Test",
-        "Test your macro on your desktop through a virtual keyboard before assigning it to hardware keys.",
-    );
-    let play_controls = row(12);
-    let choices = gtk::DropDown::from_strings(&["Save a macro first"]);
+    // 3. BOTTOM CARD: Playback Testing (matched to 520px width, Play/Stop stacked vertically)
+    let playback_card = icon_card(ICON_PLAY, "Test");
+    let test_body = row(14);
+    test_body.set_width_request(520);
+
+    let test_inputs = column(10);
+    test_inputs.set_hexpand(true);
+    let choices = gtk::DropDown::from_strings(&["No macros"]);
+    choices.set_width_request(220);
+    choices.set_halign(gtk::Align::Start);
+    test_inputs.append(&choices);
+
+    let spin_row = row(10);
     let repeats = gtk::SpinButton::with_range(1., 100., 1.);
     let countdown = gtk::SpinButton::with_range(1., 10., 1.);
     countdown.set_value(2.);
-    let play_btn = button("▶  Play Macro", true);
-    let stop_btn = button("■  Stop", false);
+    spin_row.append(&label("Repeats", "muted"));
+    spin_row.append(&repeats);
+    spin_row.append(&label("Delay (s)", "muted"));
+    spin_row.append(&countdown);
+    test_inputs.append(&spin_row);
 
-    play_controls.append(&label("Macro", "muted"));
-    play_controls.append(&choices);
-    play_controls.append(&label("Repeats", "muted"));
-    play_controls.append(&repeats);
-    play_controls.append(&label("Countdown (s)", "muted"));
-    play_controls.append(&countdown);
-    play_controls.append(&play_btn);
-    play_controls.append(&stop_btn);
-    playback_card.append(&play_controls);
+    let play_btns = column(8);
+    play_btns.set_valign(gtk::Align::Center);
+    let play_btn = svg_button(ICON_PLAY, "Play", true);
+    play_btn.set_width_request(110);
+    let stop_btn = svg_button(ICON_STOP, "Stop", false);
+    stop_btn.set_width_request(110);
+    play_btns.append(&play_btn);
+    play_btns.append(&stop_btn);
 
-    let playback_status = label("Ready. Select a macro and click Play.", "muted");
+    test_body.append(&test_inputs);
+    test_body.append(&play_btns);
+    playback_card.append(&test_body);
+
+    let playback_status = label("", "muted");
     playback_status.set_wrap(true);
+    playback_status.set_visible(false);
     playback_card.append(&playback_status);
     page.append(&playback_card);
 
@@ -1772,7 +2122,7 @@ fn macros_page(s: &Shared, status: &gtk::Label, window: &gtk::ApplicationWindow)
                 .min(p.macros.len().saturating_sub(1) as u32);
             let names: Vec<_> = p.macros.iter().map(|m| m.name.as_str()).collect();
             choices.set_model(Some(&gtk::StringList::new(if names.is_empty() {
-                &["Save a macro first"]
+                &["No macros"]
             } else {
                 &names
             })));
@@ -1845,8 +2195,8 @@ fn macros_page(s: &Shared, status: &gtk::Label, window: &gtk::ApplicationWindow)
                 ctx.s.borrow_mut().revision += 1;
                 ctx.name_entry.set_text(&safe_name);
                 ctx.editor_title
-                    .set_text(&format!("EDITING MACRO: {safe_name}"));
-                ctx.save_btn.set_label("Update Macro");
+                    .set_text(&format!("Editing: {safe_name}"));
+                set_svg_button(&ctx.save_btn, include_bytes!("../assets/icons/save.svg"), "Update");
                 ctx.save_as_new_btn.set_visible(true);
                 refresh_macros(&ctx);
 
@@ -1998,7 +2348,7 @@ fn macros_page(s: &Shared, status: &gtk::Label, window: &gtk::ApplicationWindow)
                 text_view.buffer().set_text(&macro_text(&events.borrow()));
                 seq_preview.set_text(&visual_sequence_summary(&events.borrow()));
 
-                b.set_label("●  Record keystrokes");
+                set_svg_button(b, ICON_RECORD, "Record");
                 b.remove_css_class("danger");
                 rec_banner.set_visible(false);
                 status.set_text(&format!(
@@ -2015,9 +2365,9 @@ fn macros_page(s: &Shared, status: &gtk::Label, window: &gtk::ApplicationWindow)
                     match crate::playback::BackgroundRecorder::start() {
                         Ok((rx, rec)) => {
                             *bg_recorder.borrow_mut() = Some(rec);
-                            b.set_label("■  Stop recording");
+                            set_svg_button(b, ICON_STOP, "Stop");
                             b.add_css_class("danger");
-                            rec_banner.set_text("● Background recording active (global) — switch to any game or app and type.");
+                            rec_banner.set_text("Global recording — switch to any app and type.");
                             rec_banner.set_visible(true);
                             status.set_text("Recording system-wide keystrokes.");
 
@@ -2047,10 +2397,10 @@ fn macros_page(s: &Shared, status: &gtk::Label, window: &gtk::ApplicationWindow)
                             // Fallback to in-window capture if evdev access fails
                             *in_win_rec.borrow_mut() = Some(std::time::Instant::now());
                             window.add_controller(capture.clone());
-                            b.set_label("■  Stop recording");
+                            set_svg_button(b, ICON_STOP, "Stop");
                             b.add_css_class("danger");
                             rec_banner.set_text(&format!(
-                                "● Recording in this window only ({e}). Click Stop when done."
+                                "Window-only recording ({e}). Click Stop when done."
                             ));
                             rec_banner.set_visible(true);
                             status.set_text("Recording in this window only.");
@@ -2059,9 +2409,9 @@ fn macros_page(s: &Shared, status: &gtk::Label, window: &gtk::ApplicationWindow)
                 } else {
                     *in_win_rec.borrow_mut() = Some(std::time::Instant::now());
                     window.add_controller(capture.clone());
-                    b.set_label("■  Stop recording");
+                    set_svg_button(b, ICON_STOP, "Stop");
                     b.add_css_class("danger");
-                    rec_banner.set_text("● Recording keys in this window. Click Stop when finished.");
+                    rec_banner.set_text("Window recording — click Stop when finished.");
                     rec_banner.set_visible(true);
                     status.set_text("Recording keys in this window.");
                 }
@@ -2105,10 +2455,12 @@ fn macros_page(s: &Shared, status: &gtk::Label, window: &gtk::ApplicationWindow)
         );
         play_btn.connect_clicked(move |_| {
             if bg_recorder.borrow().is_some() || in_win_rec.borrow().is_some() {
+                pb_st.set_visible(true);
                 pb_st.set_text("Stop recording before playback.");
                 return;
             }
             let Some(mac) = current(&s).macros.get(choices.selected() as usize).cloned() else {
+                pb_st.set_visible(true);
                 pb_st.set_text("Save a macro first, then select it here.");
                 return;
             };
@@ -2141,6 +2493,7 @@ fn play_macro_sequence(
     if player.borrow().is_running() {
         player.borrow().stop();
     }
+    playback_status.set_visible(true);
     match player.borrow_mut().start(mac, repeats, countdown) {
         Err(e) => playback_status.set_text(&format!("{e:#}")),
         Ok(rx) => {
@@ -2184,18 +2537,15 @@ fn refresh_macros(ctx: &MacroEditorWidgets) {
     }
     let p = current(&ctx.s);
     if p.macros.is_empty() {
-        let empty_box = column(6);
-        empty_box.set_margin_top(12);
-        empty_box.set_margin_bottom(12);
-        let empty = label(
-            "No macros saved yet. Use the editor below to record or create your first macro.",
-            "muted",
-        );
-        empty.set_halign(gtk::Align::Center);
-        empty_box.append(&empty);
-        ctx.list.append(&empty_box);
+        let empty = label("No macros saved yet.", "muted");
+        empty.set_halign(gtk::Align::Start);
+        ctx.list.append(&empty);
         return;
     }
+
+    const ICON_PLAY: &[u8] = include_bytes!("../assets/icons/play.svg");
+    const ICON_EDIT: &[u8] = include_bytes!("../assets/icons/edit.svg");
+    const ICON_TRASH: &[u8] = include_bytes!("../assets/icons/trash.svg");
 
     for (i, m) in p.macros.iter().enumerate() {
         let r = row(12);
@@ -2213,11 +2563,14 @@ fn refresh_macros(ctx: &MacroEditorWidgets) {
         r.append(&info);
 
         let actions = row(6);
-        let play_btn = button("▶ Play", false);
+        let play_btn = svg_button(ICON_PLAY, "", false);
+        play_btn.set_tooltip_text(Some("Play"));
         play_btn.add_css_class("action-small");
-        let edit_btn = button("✎ Edit", false);
+        let edit_btn = svg_button(ICON_EDIT, "", false);
+        edit_btn.set_tooltip_text(Some("Edit"));
         edit_btn.add_css_class("action-small");
-        let del_btn = button("✕ Delete", false);
+        let del_btn = svg_button(ICON_TRASH, "", false);
+        del_btn.set_tooltip_text(Some("Delete"));
         del_btn.add_css_class("action-small");
         del_btn.add_css_class("danger");
 
@@ -2243,8 +2596,8 @@ fn refresh_macros(ctx: &MacroEditorWidgets) {
                 ctx.text_view.buffer().set_text(&macro_text(&mac.events));
                 *ctx.events.borrow_mut() = mac.events.clone();
                 ctx.editor_title
-                    .set_text(&format!("EDITING MACRO: {}", mac.name));
-                ctx.save_btn.set_label("Update Macro");
+                    .set_text(&format!("Editing: {}", mac.name));
+                set_svg_button(&ctx.save_btn, include_bytes!("../assets/icons/save.svg"), "Update");
                 ctx.save_as_new_btn.set_visible(true);
                 ctx.seq_preview
                     .set_text(&visual_sequence_summary(&mac.events));
@@ -2308,14 +2661,13 @@ fn refresh_macros(ctx: &MacroEditorWidgets) {
 fn reset_macro_editor(ctx: &MacroEditorWidgets) {
     *ctx.editing_index.borrow_mut() = None;
     ctx.name_entry.set_text("");
-    ctx.name_entry
-        .set_placeholder_text(Some("Macro name (e.g. Rapid Fire)"));
+    ctx.name_entry.set_placeholder_text(Some("Macro name"));
     ctx.text_view.buffer().set_text("");
     ctx.events.borrow_mut().clear();
-    ctx.editor_title.set_text("CREATE NEW MACRO");
-    ctx.save_btn.set_label("Save Macro");
+    ctx.editor_title.set_text("New macro");
+    set_svg_button(&ctx.save_btn, include_bytes!("../assets/icons/save.svg"), "Save");
     ctx.save_as_new_btn.set_visible(false);
-    ctx.seq_preview.set_text("No actions recorded yet.");
+    ctx.seq_preview.set_text("No actions yet.");
 }
 
 fn deduplicate_macro_name(existing: &[Macro], name: &str, exclude_idx: Option<usize>) -> String {
@@ -2498,11 +2850,15 @@ fn gdk_usage(key: gdk::Key) -> Option<u8> {
 }
 
 fn profiles_page(s: &Shared, status: &gtk::Label, window: &gtk::ApplicationWindow) -> gtk::Box {
-    let page = column(24);
-    let c = card(
-        "Profile library",
-        "Profiles are stored locally. Applying settings to the keyboard is always a separate action.",
-    );
+    const ICON_FOLDER: &[u8] = include_bytes!("../assets/icons/folder.svg");
+    const ICON_SAVE: &[u8] = include_bytes!("../assets/icons/save.svg");
+    const ICON_COPY: &[u8] = include_bytes!("../assets/icons/copy.svg");
+    const ICON_TRASH: &[u8] = include_bytes!("../assets/icons/trash.svg");
+    const ICON_DOWNLOAD: &[u8] = include_bytes!("../assets/icons/download.svg");
+    const ICON_UPLOAD: &[u8] = include_bytes!("../assets/icons/upload.svg");
+
+    let page = column(16);
+    let c = icon_card(ICON_FOLDER, "Profiles");
     let names = gtk::StringList::new(
         &s.borrow()
             .library
@@ -2511,12 +2867,18 @@ fn profiles_page(s: &Shared, status: &gtk::Label, window: &gtk::ApplicationWindo
             .map(|p| p.name.as_str())
             .collect::<Vec<_>>(),
     );
+    let fields = row(10);
     let select = gtk::DropDown::new(Some(names.clone()), None::<gtk::Expression>);
     select.set_selected(s.borrow().library.selected as u32);
-    c.append(&select);
+    select.set_width_request(240);
+    select.set_halign(gtk::Align::Start);
     let entry = gtk::Entry::new();
     entry.set_text(&current(s).name);
-    c.append(&entry);
+    entry.set_width_request(240);
+    entry.set_halign(gtk::Align::Start);
+    fields.append(&select);
+    fields.append(&entry);
+    c.append(&fields);
     {
         let (s, entry, st) = (s.clone(), entry.clone(), status.clone());
         select.connect_selected_notify(move |d| {
@@ -2532,9 +2894,16 @@ fn profiles_page(s: &Shared, status: &gtk::Label, window: &gtk::ApplicationWindo
             }
         });
     }
-    let actions = row(10);
-    for title in ["Save / rename", "Duplicate", "Delete"] {
-        let b = button(title, title == "Save / rename");
+    let actions = row(8);
+    for (title, icon) in [
+        ("Save", ICON_SAVE),
+        ("Duplicate", ICON_COPY),
+        ("Delete", ICON_TRASH),
+    ] {
+        let b = svg_button(icon, title, title == "Save");
+        if title == "Delete" {
+            b.add_css_class("danger");
+        }
         let (s, names, entry, select, st) = (
             s.clone(),
             names.clone(),
@@ -2545,7 +2914,7 @@ fn profiles_page(s: &Shared, status: &gtk::Label, window: &gtk::ApplicationWindo
         b.connect_clicked(move |_| {
             let result = (|| -> anyhow::Result<()> {
                 match title {
-                    "Save / rename" => {
+                    "Save" => {
                         let name = entry.text().to_string();
                         anyhow::ensure!(
                             !name.trim().is_empty() && name.len() <= 80,
@@ -2584,18 +2953,12 @@ fn profiles_page(s: &Shared, status: &gtk::Label, window: &gtk::ApplicationWindo
     }
     c.append(&actions);
     page.append(&c);
-    let share = card(
-        "Take your setup with you",
-        "Import Windows keyboard settings or portable Phantom Studio JSON. Export your Linux profiles.",
-    );
-    let actions = row(10);
+    let share = icon_card(ICON_UPLOAD, "JSON");
+    let actions = row(8);
     for importing in [true, false] {
-        let b = button(
-            if importing {
-                "Import profile"
-            } else {
-                "Export profile"
-            },
+        let b = svg_button(
+            if importing { ICON_DOWNLOAD } else { ICON_UPLOAD },
+            if importing { "Import" } else { "Export" },
             false,
         );
         let (s, st, w, names) = (s.clone(), status.clone(), window.clone(), names.clone());
@@ -2646,34 +3009,84 @@ fn device_page(
     status: &gtk::Label,
     window: &gtk::ApplicationWindow,
 ) -> gtk::Box {
-    let page = column(24);
-    let c = card("Phantom TKL", "USB 320f:505b  ·  Evision RGB Keyboard");
-    let details = label("Waiting for device information…", "muted");
+    const ICON_KB: &[u8] = include_bytes!("../assets/icons/keyboard.svg");
+    const ICON_REFRESH: &[u8] = include_bytes!("../assets/icons/refresh.svg");
+    const ICON_SETTINGS: &[u8] = include_bytes!("../assets/icons/settings.svg");
+    const ICON_SAVE: &[u8] = include_bytes!("../assets/icons/save.svg");
+    const ICON_RESTORE: &[u8] = include_bytes!("../assets/icons/restore.svg");
+    const ICON_LAYERS: &[u8] = include_bytes!("../assets/icons/layers.svg");
+
+    let page = column(16);
+    let c = icon_card(ICON_KB, "Phantom TKL");
+    let dev_info_row = row(8);
+    dev_info_row.set_valign(gtk::Align::Center);
+    let wait_spinner = gtk::Spinner::new();
+    wait_spinner.set_spinning(true);
+    wait_spinner.set_tooltip_text(Some("Waiting for device"));
+    let details = label("", "muted");
     details.set_wrap(true);
-    c.append(&details);
+    details.set_visible(false);
+    dev_info_row.append(&wait_spinner);
+    dev_info_row.append(&details);
+    c.append(&dev_info_row);
     {
-        let (s, d) = (s.clone(), details.clone());
+        let (s, d, sp) = (s.clone(), details.clone(), wait_spinner.clone());
         glib::timeout_add_local(Duration::from_secs(1), move || {
             if let Some(snapshot) = &s.borrow().snapshot {
-                d.set_text(&format!("Vendor HID interface connected\n{} firmware key slots · {}-byte reports\nSettings are backed up before lighting changes.",snapshot.info[5],64));
+                sp.set_spinning(false);
+                sp.set_visible(false);
+                d.set_text(&format!(
+                    "{} key slots · {}-byte HID reports",
+                    snapshot.info[5], 64
+                ));
+                d.set_visible(true);
+            } else {
+                d.set_visible(false);
+                sp.set_visible(true);
+                sp.set_spinning(true);
             }
             glib::ControlFlow::Continue
         });
     }
-    let read = button("Read lighting from keyboard", false);
+    let read = svg_button(ICON_REFRESH, "Read", false);
+    read.set_halign(gtk::Align::Start);
     {
         let (s, tx, st) = (s.clone(), tx.clone(), status.clone());
         read.connect_clicked(move |_| start_job(&s, &tx, &st, Job::ReadLighting));
     }
     c.append(&read);
     page.append(&c);
-    let system = card("Gaming preferences", "Stored on the keyboard.");
+    let lock_tex = gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!(
+        "../assets/icons/lock.svg"
+    )))
+    .ok();
+    let unlock_tex = gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!(
+        "../assets/icons/unlock.svg"
+    )))
+    .ok();
+    let system = icon_card(ICON_SETTINGS, "Settings");
+    system.set_width_request(340);
+    when_connected(s, &system);
     for (title, field) in [
-        ("Lock Super / Windows key", 0),
-        ("Use six-key rollover", 1),
-        ("Swap WASD and arrow keys", 2),
+        ("Lock Super key", 0),
+        ("6-key rollover", 1),
+        ("Swap WASD & arrows", 2),
     ] {
         let r = row(10);
+        let lock_img = if field == 0 {
+            let img = svg_icon(include_bytes!("../assets/icons/unlock.svg"), "Super key lock");
+            img.add_css_class("lock-icon");
+            if current(s).win_lock {
+                if let Some(tex) = &lock_tex {
+                    img.set_paintable(Some(tex));
+                }
+                img.add_css_class("locked");
+            }
+            r.append(&img);
+            Some(img)
+        } else {
+            None
+        };
         let l = label(title, "");
         l.set_hexpand(true);
         r.append(&l);
@@ -2685,13 +3098,30 @@ fn device_page(
             _ => p.swap_wasd,
         });
         {
-            let s = s.clone();
+            let (s, lock_img, lock_tex, unlock_tex) =
+                (s.clone(), lock_img.clone(), lock_tex.clone(), unlock_tex.clone());
             sw.connect_active_notify(move |w| {
+                let active = w.is_active();
                 edit(&s, |p| match field {
-                    0 => p.win_lock = w.is_active(),
-                    1 => p.six_key_rollover = w.is_active(),
-                    _ => p.swap_wasd = w.is_active(),
-                })
+                    0 => p.win_lock = active,
+                    1 => p.six_key_rollover = active,
+                    _ => p.swap_wasd = active,
+                });
+                if let Some(img) = &lock_img {
+                    if active {
+                        if let Some(tex) = &lock_tex {
+                            img.set_paintable(Some(tex));
+                        }
+                        img.remove_css_class("unlocked");
+                        img.add_css_class("locked");
+                    } else {
+                        if let Some(tex) = &unlock_tex {
+                            img.set_paintable(Some(tex));
+                        }
+                        img.remove_css_class("locked");
+                        img.add_css_class("unlocked");
+                    }
+                }
             });
         }
         {
@@ -2707,8 +3137,11 @@ fn device_page(
         r.append(&sw);
         system.append(&r);
     }
-    system.append(&label("USB polling rate", "muted"));
+    let poll_row = row(10);
+    poll_row.append(&label("Polling rate", "muted"));
     let polling = gtk::DropDown::from_strings(&["1000 Hz", "500 Hz", "250 Hz", "125 Hz"]);
+    polling.set_width_request(140);
+    polling.set_halign(gtk::Align::Start);
     polling.set_selected(current(s).polling_rate as u32);
     {
         let s = s.clone();
@@ -2718,13 +3151,14 @@ fn device_page(
         let w = polling.clone();
         on_profile_change(s, &polling, move |p| w.set_selected(p.polling_rate as u32));
     }
-    system.append(&polling);
-    let apply = button("Apply device settings", true);
+    poll_row.append(&polling);
+    system.append(&poll_row);
+    let apply = svg_button(ICON_SAVE, "Apply", true);
     {
         let (s, tx, st) = (s.clone(), tx.clone(), status.clone());
         apply.connect_clicked(move |_| start_job(&s, &tx, &st, Job::System(current(&s))));
     }
-    let unlock_win = button("Unlock Super / Windows key", false);
+    let unlock_win = svg_button(ICON_RESTORE, "Unlock Super", false);
     {
         let (s, tx, st) = (s.clone(), tx.clone(), status.clone());
         unlock_win.connect_clicked(move |_| {
@@ -2733,12 +3167,12 @@ fn device_page(
             start_job(&s, &tx, &st, Job::System(current(&s)));
         });
     }
-    let btn_row = row(10);
+    let btn_row = row(8);
     btn_row.append(&apply);
     btn_row.append(&unlock_win);
     system.append(&btn_row);
     page.append(&system);
-    let appearance = card("Appearance", "Let a little of your desktop through.");
+    let appearance = icon_card(ICON_LAYERS, "Window");
     let frost = gtk::CheckButton::with_label("Frosted background");
     frost.set_active(window.has_css_class("frosted"));
     {
@@ -2757,12 +3191,6 @@ fn device_page(
         });
     }
     appearance.append(&frost);
-    let note = label(
-        "Uses native compositor blur when configured. Text and controls stay sharp. Turn off for an opaque background.",
-        "muted",
-    );
-    note.set_wrap(true);
-    appearance.append(&note);
     page.append(&appearance);
     let ver = label(&format!("v{}", env!("CARGO_PKG_VERSION")), "subtle");
     ver.set_halign(gtk::Align::Center);
