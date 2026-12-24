@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="hatRed" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ef3b3b"/>
+      <stop offset="100%" stop-color="#9e1111"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="22" width="108" height="98" rx="26" fill="#000000"/>
+  <rect x="8" y="18" width="108" height="98" rx="26" fill="#111111" stroke="#333333" stroke-width="2"/>
+  <path d="M41 94V46h26c14 0 22 8 22 19s-8 20-22 20H55v9zm14-22h11c6 0 10-2 10-7s-4-7-10-7H55z" fill="#ffffff"/>
+  <rect x="33" y="104" width="58" height="3" rx="1.5" fill="#ffffff"/>
+  <!-- Santa cap tilted across top-right corner -->
+  <path d="M46 28 C58 2, 92 -2, 118 22 L120 30 C104 20, 88 22, 82 32 Z" fill="url(#hatRed)"/>
+  <path d="M42 29 C58 17, 88 18, 102 31 C106 35, 102 41, 95 40 C80 35, 60 35, 45 38 C39 39, 37 33, 42 29 Z" fill="#f7f7f7" stroke="#d8d8d8" stroke-width="1"/>
+  <circle cx="118" cy="31" r="8" fill="#ffffff" stroke="#dddddd" stroke-width="1"/>
+</svg>

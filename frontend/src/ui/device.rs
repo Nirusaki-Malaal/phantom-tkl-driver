@@ -189,9 +189,6 @@ pub(super) fn device_page(
     }
     appearance.append(&frost);
     page.append(&appearance);
-    let ver = label(&format!("v{}", env!("CARGO_PKG_VERSION")), "subtle");
-    ver.set_halign(gtk::Align::Center);
-    page.append(&ver);
     page
 }
 

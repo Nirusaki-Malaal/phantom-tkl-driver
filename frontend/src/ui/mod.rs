@@ -8,6 +8,7 @@ use std::{cell::RefCell, rc::Rc, sync::mpsc, time::Duration};
 
 
 mod device;
+mod festive;
 mod keyboard;
 mod keymap;
 mod lighting;
@@ -251,7 +252,16 @@ fn build(app: &gtk::Application) {
 
     let title = label("PHANTOM STUDIO", "eyebrow");
     title.set_valign(gtk::Align::Center);
-    header.set_title_widget(Some(&title));
+    let christmas = festive::is_christmas();
+    if christmas {
+        let title_row = row(8);
+        title_row.set_valign(gtk::Align::Center);
+        title_row.append(&festive::christmas_icon(22));
+        title_row.append(&title);
+        header.set_title_widget(Some(&title_row));
+    } else {
+        header.set_title_widget(Some(&title));
+    }
     window.set_titlebar(Some(&header));
 
     let status = label("", "");
@@ -444,7 +454,17 @@ fn build(app: &gtk::Application) {
     }
     body.append(&sidebar);
     body.append(&stack);
-    root.append(&body);
+    if christmas {
+        let overlay = gtk::Overlay::new();
+        overlay.set_vexpand(true);
+        overlay.set_child(Some(&body));
+        let snow = festive::snow_overlay();
+        overlay.add_overlay(&snow);
+        overlay.set_clip_overlay(&snow, true);
+        root.append(&overlay);
+    } else {
+        root.append(&body);
+    }
     window.set_child(Some(&root));
     {
         let (s, st, status_dot, dev_status_lbl, dev_row, k) = (
