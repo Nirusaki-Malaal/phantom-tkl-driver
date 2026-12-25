@@ -183,7 +183,6 @@ pub(super) fn lighting_page(
     // --- Body: [Brightness slider] [Speed slider] | [Keyboard preview + click palette] ---
     let main_row = row(22);
     main_row.set_vexpand(true);
-    main_row.set_valign(gtk::Align::Center);
 
     let sliders = row(18);
     sliders.set_valign(gtk::Align::Center);
@@ -468,7 +467,9 @@ pub(super) fn lighting_page(
         let (s, pop, kb) = (s.clone(), popover.clone(), keyboard.clone());
         let click = gtk::GestureClick::new();
         click.connect_released(move |_, _, x, y| {
-            if s.borrow().snapshot.is_none() {
+            if s.borrow().snapshot.is_none()
+                || super::keyboard::is_on_knob(kb.width() as f64, kb.height() as f64, x, y)
+            {
                 return;
             }
             let half_w = 148.0;

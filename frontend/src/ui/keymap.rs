@@ -206,6 +206,9 @@ pub(super) fn keymap_page(s: &Shared, tx: &mpsc::Sender<Job>, status: &gtk::Labe
         );
         let click = gtk::GestureClick::new();
         click.connect_released(move |_, _, x, y| {
+            if super::keyboard::is_on_knob(k.width() as f64, k.height() as f64, x, y) {
+                return;
+            }
             let Some(id) = s.borrow().selected else {
                 return;
             };
